@@ -1,0 +1,27 @@
+{$STAGING_DOMAIN:staging.aireceptionist.local} {
+	# Automatic HTTPS/TLS (uses Let's Encrypt for public domains;
+	# for .local or private staging domains, Caddy uses its internal CA).
+	encode gzip zstd
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Backend API & WebSocket routes
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+
+	handle /ws/* {
+		reverse_proxy backend:8000
+	}
+
+	# Nuxt Frontend (catch-all)
+	handle {
+		reverse_proxy frontend:3000
+	}
+}
