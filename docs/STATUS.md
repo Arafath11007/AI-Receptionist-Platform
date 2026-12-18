@@ -22,7 +22,7 @@
 - **Database & Migrations**: SQLAlchemy 2.0 async models (`tenancy`, `inbox`, `knowledge`, `booking`, `audit`), [0001_initial_schema.py](../backend/alembic/versions/0001_initial_schema.py), and idempotent [app/db/seed.py](../backend/app/db/seed.py)
 - **Authentication, RBAC & Multi-Tenancy**:
   - `bcrypt` + JWT access/refresh tokens ([app/core/security.py](../backend/app/core/security.py))
-  - Role hierarchy (`super_admin` > `owner` > `admin` > `staff`) & tenant isolation ([app/core/deps.py](../backend/app/core/deps.py))
+  - Role hierarchy (`super_admin` > `owner` > `admin` > `staff`) & tenant isolation ([app/core/deps.py](../backend/app/core/dgiteps.py))
   - `/api/v1/auth/*` (`/register`, `/login`, `/me`, `/refresh`, `/logout`)
   - `/api/v1/tenants/me/*` (profile, branches, usage) & `/api/v1/admin/tenants` (`super_admin`)
 - **Unified Inbox, Channels & Real-time**:

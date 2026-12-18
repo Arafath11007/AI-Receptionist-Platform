@@ -55,6 +55,7 @@ class AIOrchestrator:
         knowledge_snippets: list[str] | None = None,
         query_embedding: Sequence[float] | None = None,
         chunk_embeddings: Sequence[Sequence[float]] | None = None,
+        extra_tool_calls: list[dict[str, Any]] | None = None,
     ) -> AIResponse:
         """Process a user message with guardrails and optional knowledge snippets."""
         _ = (tenant_id, conversation_id)
@@ -88,12 +89,19 @@ class AIOrchestrator:
             context_chunks=top_citations,
         )
 
+        valid_extra_tools = [
+            tc
+            for tc in (extra_tool_calls or [])
+            if isinstance(tc.get("tool"), str) and validate_tool_call(tc["tool"])
+        ]
+
         if top_citations:
             tool_calls = (
                 [{"tool": "search_knowledge", "matches": len(top_citations)}]
                 if validate_tool_call("search_knowledge")
                 else []
             )
+            tool_calls.extend(valid_extra_tools)
             return AIResponse(
                 reply_text=reply_text,
                 should_escalate=False,
@@ -106,6 +114,6 @@ class AIOrchestrator:
             reply_text=reply_text,
             should_escalate=False,
             escalation_reason=None,
-            tool_calls=[],
+            tool_calls=valid_extra_tools,
             citations=[],
         )

@@ -18,11 +18,26 @@ const password = ref('')
 const errorMessage = ref<string | null>(null)
 const isSubmitting = ref(false)
 
+const emailError = computed(() => {
+  if (!email.value) return ''
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value) ? '' : 'Enter a valid email address.'
+})
+
+const passwordError = computed(() => {
+  if (!password.value) return ''
+  return password.value.length >= 8 ? '' : 'Password must be at least 8 characters long.'
+})
+
 async function handleSubmit() {
   errorMessage.value = null
 
   if (!businessName.value.trim() || !fullName.value.trim() || !email.value.trim() || !password.value) {
     errorMessage.value = 'All fields are required.'
+    return
+  }
+
+  if (emailError.value) {
+    errorMessage.value = emailError.value
     return
   }
 
@@ -135,8 +150,13 @@ async function handleSubmit() {
             required
             placeholder="jane@acmedental.com"
             class="block w-full rounded-lg border border-border bg-surface py-2 pl-9 pr-3 text-sm text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+            :aria-invalid="Boolean(emailError)"
+            :aria-describedby="emailError ? 'register-email-error' : undefined"
           >
         </div>
+        <p v-if="emailError" id="register-email-error" class="mt-1 text-xs text-status-danger">
+          {{ emailError }}
+        </p>
       </div>
 
       <div>
@@ -158,8 +178,13 @@ async function handleSubmit() {
             minlength="8"
             placeholder="Minimum 8 characters"
             class="block w-full rounded-lg border border-border bg-surface py-2 pl-9 pr-3 text-sm text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+            :aria-invalid="Boolean(passwordError)"
+            :aria-describedby="passwordError ? 'register-password-error' : undefined"
           >
         </div>
+        <p v-if="passwordError" id="register-password-error" class="mt-1 text-xs text-status-danger">
+          {{ passwordError }}
+        </p>
       </div>
 
       <button

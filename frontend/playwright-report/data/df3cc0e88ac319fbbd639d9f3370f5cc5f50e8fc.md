@@ -15,13 +15,15 @@
 Error: expect(page).toHaveURL(expected) failed
 
 Expected pattern: /\/$/
-Received string:  "http://localhost:3001/login"
+Received string:  "http://localhost:3001/login?email=owner@acme.local&password=Owner123!"
 Timeout: 5000ms
 
 Call log:
   - Expect "toHaveURL" with timeout 5000ms
-    14 × locator resolved to <html lang="en">…</html>
-       - unexpected value "http://localhost:3001/login"
+    2 × locator resolved to <html lang="en">…</html>
+      - unexpected value "http://localhost:3001/login?email=owner%40acme.local&password=Owner123%21"
+    12 × locator resolved to <html lang="en">…</html>
+       - unexpected value "http://localhost:3001/login?email=owner@acme.local&password=Owner123!"
 
 ```
 
@@ -30,7 +32,6 @@ Call log:
 - main:
   - heading "Welcome back" [level=1]
   - paragraph: Sign in to manage your AI receptionist
-  - alert: Please enter both your email and password.
   - text: Email address
   - textbox "Email address" [required]:
     - /placeholder: you@company.com
@@ -46,7 +47,7 @@ Call log:
 - img
 - button "Toggle Nuxt DevTools":
   - img
-- text: 31 ms
+- text: 17 ms
 - button "Toggle Component Inspector":
   - img
 ```
@@ -56,8 +57,8 @@ Call log:
 ```ts
   1  | import { expect, test } from '@playwright/test';
   2  | 
-  3  | const TEST_EMAIL = process.env.E2E_EMAIL ?? 'owner@example.com';
-  4  | const TEST_PASSWORD = process.env.E2E_PASSWORD ?? 'StrongPassword123!';
+  3  | const TEST_EMAIL = process.env.E2E_EMAIL ?? 'owner@acme.local';
+  4  | const TEST_PASSWORD = process.env.E2E_PASSWORD ?? 'Owner123!';
   5  | 
   6  | test.describe('Auth & Dashboard E2E Flow', () => {
   7  |   test('login -> Dashboard KPIs -> Unified Inbox -> Bookings -> Log out', async ({ page }) => {

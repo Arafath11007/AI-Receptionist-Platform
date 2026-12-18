@@ -39,6 +39,7 @@ const form = reactive({
   escalationConfidence: 0.75,
 })
 
+const loading = ref(true)
 const saving = ref(false)
 const saved = ref(false)
 const saveError = ref('')
@@ -63,6 +64,8 @@ async function loadProfile() {
     }
   } catch {
     // Keep default form values when backend is offline
+  } finally {
+    loading.value = false
   }
 }
 
@@ -122,7 +125,19 @@ async function runSimulation() {
         guardrails: form.guardrails,
       },
     })
-    simulationResult.value = res
+    const raw = res as unknown as {
+      reply?: string
+      reply_text?: string
+      guardrail_status?: 'pass' | 'escalate'
+      should_escalate?: boolean
+      escalation_reason?: string | null
+      citations?: string[]
+    }
+    simulationResult.value = {
+      reply: raw.reply || raw.reply_text || '',
+      guardrail_status: raw.guardrail_status || (raw.should_escalate ? 'escalate' : 'pass'),
+      matched_sources: raw.citations,
+    }
   } catch {
     usingFallback.value = true
     const lower = prompt.toLowerCase()
@@ -167,7 +182,7 @@ async function runSimulation() {
           Configure your AI receptionist’s persona, greeting, and safety boundaries, then test replies live.
         </p>
       </div>
-      <button type="button" class="btn-primary" :disabled="saving" @click="saveInstructions">
+      <button type="button" class="btn-primary" :disabled="saving || loading" @click="saveInstructions">
         <Save class="h-4 w-4" aria-hidden="true" />
         {{ saving ? 'Saving...' : saved ? 'Saved' : 'Save Changes' }}
       </button>
@@ -189,7 +204,11 @@ async function runSimulation() {
       {{ saveError }}
     </div>
 
-    <form class="grid grid-cols-1 gap-6 lg:grid-cols-3" @submit.prevent="saveInstructions">
+    <div v-if="loading" class="card p-8 text-center text-sm text-ink-muted" role="status">
+      Loading AI receptionist profile...
+    </div>
+
+    <form v-else class="grid grid-cols-1 gap-6 lg:grid-cols-3" @submit.prevent="saveInstructions">
       <div class="card space-y-5 p-6 lg:col-span-2">
         <div class="flex items-center gap-2 border-b border-slate-200 pb-3">
           <Bot class="h-4 w-4 text-primary-600" aria-hidden="true" />

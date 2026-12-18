@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
-const TEST_EMAIL = process.env.E2E_EMAIL ?? 'owner@example.com';
-const TEST_PASSWORD = process.env.E2E_PASSWORD ?? 'StrongPassword123!';
+const TEST_EMAIL = process.env.E2E_EMAIL ?? 'owner@acme.local';
+const TEST_PASSWORD = process.env.E2E_PASSWORD ?? 'Owner123!';
 
 test.describe('Auth & Dashboard E2E Flow', () => {
   test('login -> Dashboard KPIs -> Unified Inbox -> Bookings -> Log out', async ({ page }) => {

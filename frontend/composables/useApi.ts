@@ -20,6 +20,14 @@ export function useApi() {
       headers.set('Authorization', `Bearer ${authStore.accessToken}`)
     }
 
+    if (
+      authStore.user?.role === 'super_admin' &&
+      authStore.activeTenantId &&
+      !headers.has('X-Tenant-Id')
+    ) {
+      headers.set('X-Tenant-Id', authStore.activeTenantId)
+    }
+
     if (!headers.has('Accept')) {
       headers.set('Accept', 'application/json')
     }

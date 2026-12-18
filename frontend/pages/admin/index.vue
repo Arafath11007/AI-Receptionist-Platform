@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { Shield, RefreshCw, Building2, Search } from 'lucide-vue-next'
+import { Shield, RefreshCw, Building2, Search, Eye } from 'lucide-vue-next'
+
+interface HealthStatus {
+  status: string
+  service?: string
+  version?: string
+}
 
 interface AdminTenant {
   id: string
@@ -61,16 +67,40 @@ const FALLBACK_TENANTS: AdminTenant[] = [
 ]
 
 const { apiFetch } = useApi()
+const authStore = useAuthStore()
 const tenants = ref<AdminTenant[]>(FALLBACK_TENANTS)
+const health = ref<HealthStatus | null>(null)
 const loading = ref(true)
 const usingFallback = ref(false)
 const searchQuery = ref('')
+const inspectingTenantId = ref<string | null>(null)
+
+async function inspectTenant(tenantId: string) {
+  inspectingTenantId.value = tenantId
+  try {
+    await authStore.switchTenantContext(tenantId)
+    await navigateTo('/')
+  } finally {
+    inspectingTenantId.value = null
+  }
+}
+
+async function loadHealth() {
+  try {
+    health.value = await apiFetch<HealthStatus>('/health')
+  } catch {
+    health.value = { status: 'unreachable' }
+  }
+}
 
 async function loadTenants() {
   loading.value = true
   usingFallback.value = false
   try {
-    const data = await apiFetch<AdminTenant[] | { items?: AdminTenant[]; tenants?: AdminTenant[] }>('/admin/tenants')
+    const [data] = await Promise.all([
+      apiFetch<AdminTenant[] | { items?: AdminTenant[]; tenants?: AdminTenant[] }>('/admin/tenants'),
+      loadHealth(),
+    ])
     const items = Array.isArray(data) ? data : (data.items ?? data.tenants ?? [])
     if (items.length > 0) {
       tenants.value = items
@@ -127,6 +157,12 @@ function statusVariant(status: string) {
 
       <div class="flex items-center gap-2">
         <UiStatusBadge
+          v-if="health"
+          :variant="health.status === 'ok' ? 'confirmed' : 'sync-failed'"
+          :label="`API: ${health.status}${health.version ? ` v${health.version}` : ''}`"
+          dot
+        />
+        <UiStatusBadge
           v-if="usingFallback"
           variant="neutral"
           label="Sample data"
@@ -143,7 +179,7 @@ function statusVariant(status: string) {
       </div>
     </div>
 
-    <section class="card overflow-hidden">
+    <section class="card overflow-hidden" :aria-busy="loading">
       <div class="flex flex-col gap-3 border-b border-border px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
         <div class="flex items-center gap-2">
           <Building2 class="h-4 w-4 text-accent" aria-hidden="true" />
@@ -178,42 +214,79 @@ function statusVariant(status: string) {
               <th scope="col" class="px-6 py-3 text-right">Users</th>
               <th scope="col" class="px-6 py-3 text-right">Conversations</th>
               <th scope="col" class="px-6 py-3">Created</th>
+              <th scope="col" class="px-6 py-3 text-right">Actions</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-border bg-surface">
-            <tr
-              v-for="tenant in filteredTenants"
-              :key="tenant.id"
-              class="hover:bg-surface-subtle/60 transition-colors"
-            >
-              <td class="whitespace-nowrap px-6 py-3.5">
-                <div class="font-medium text-ink">{{ tenant.name }}</div>
-                <div class="font-mono text-xs text-ink-subtle">{{ tenant.slug }}</div>
-              </td>
-              <td class="whitespace-nowrap px-6 py-3.5 text-ink-muted">
-                {{ tenant.industry || '—' }}
-              </td>
-              <td class="whitespace-nowrap px-6 py-3.5 font-medium text-ink">
-                {{ tenant.plan }}
-              </td>
-              <td class="whitespace-nowrap px-6 py-3.5">
-                <UiStatusBadge :variant="statusVariant(tenant.status)" :label="tenant.status" dot />
-              </td>
-              <td class="whitespace-nowrap px-6 py-3.5 text-right tabular-nums text-ink-muted">
-                {{ tenant.users_count ?? '—' }}
-              </td>
-              <td class="whitespace-nowrap px-6 py-3.5 text-right tabular-nums text-ink-muted">
-                {{ tenant.conversations_count?.toLocaleString() ?? '—' }}
-              </td>
-              <td class="whitespace-nowrap px-6 py-3.5 text-xs text-ink-subtle">
-                {{ tenant.created_at || '—' }}
-              </td>
-            </tr>
-            <tr v-if="filteredTenants.length === 0">
-              <td colspan="7" class="px-6 py-8 text-center text-sm text-ink-muted">
-                No tenants match "{{ searchQuery }}".
-              </td>
-            </tr>
+            <template v-if="loading">
+              <tr v-for="n in 4" :key="n" class="animate-pulse">
+                <td class="px-6 py-3.5">
+                  <div class="h-4 w-36 rounded bg-surface-subtle" />
+                  <div class="mt-1.5 h-3 w-24 rounded bg-surface-subtle" />
+                </td>
+                <td class="px-6 py-3.5"><div class="h-4 w-20 rounded bg-surface-subtle" /></td>
+                <td class="px-6 py-3.5"><div class="h-4 w-16 rounded bg-surface-subtle" /></td>
+                <td class="px-6 py-3.5"><div class="h-5 w-16 rounded-full bg-surface-subtle" /></td>
+                <td class="px-6 py-3.5 text-right"><div class="ml-auto h-4 w-8 rounded bg-surface-subtle" /></td>
+                <td class="px-6 py-3.5 text-right"><div class="ml-auto h-4 w-12 rounded bg-surface-subtle" /></td>
+                <td class="px-6 py-3.5"><div class="h-4 w-20 rounded bg-surface-subtle" /></td>
+                <td class="px-6 py-3.5 text-right"><div class="ml-auto h-7 w-20 rounded bg-surface-subtle" /></td>
+              </tr>
+            </template>
+            <template v-else>
+              <tr
+                v-for="tenant in filteredTenants"
+                :key="tenant.id"
+                class="hover:bg-surface-subtle/60 transition-colors"
+              >
+                <td class="whitespace-nowrap px-6 py-3.5">
+                  <div class="font-medium text-ink">{{ tenant.name }}</div>
+                  <div class="font-mono text-xs text-ink-subtle">{{ tenant.slug }}</div>
+                </td>
+                <td class="whitespace-nowrap px-6 py-3.5 text-ink-muted">
+                  {{ tenant.industry || '—' }}
+                </td>
+                <td class="whitespace-nowrap px-6 py-3.5 font-medium text-ink">
+                  {{ tenant.plan }}
+                </td>
+                <td class="whitespace-nowrap px-6 py-3.5">
+                  <UiStatusBadge :variant="statusVariant(tenant.status)" :label="tenant.status" dot />
+                </td>
+                <td class="whitespace-nowrap px-6 py-3.5 text-right tabular-nums text-ink-muted">
+                  {{ tenant.users_count ?? '—' }}
+                </td>
+                <td class="whitespace-nowrap px-6 py-3.5 text-right tabular-nums text-ink-muted">
+                  {{ tenant.conversations_count?.toLocaleString() ?? '—' }}
+                </td>
+                <td class="whitespace-nowrap px-6 py-3.5 text-xs text-ink-subtle">
+                  {{ tenant.created_at || '—' }}
+                </td>
+                <td class="whitespace-nowrap px-6 py-3.5 text-right">
+                  <button
+                    type="button"
+                    class="btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-xs"
+                    :disabled="inspectingTenantId === tenant.id"
+                    @click="inspectTenant(tenant.id)"
+                  >
+                    <Eye class="h-3.5 w-3.5" aria-hidden="true" />
+                    {{ inspectingTenantId === tenant.id ? 'Switching...' : 'Inspect' }}
+                  </button>
+                </td>
+              </tr>
+              <tr v-if="filteredTenants.length === 0">
+                <td colspan="8" class="px-6 py-10 text-center text-sm text-ink-muted">
+                  <p>No tenants match "{{ searchQuery }}".</p>
+                  <button
+                    v-if="searchQuery"
+                    type="button"
+                    class="btn-secondary mt-3"
+                    @click="searchQuery = ''"
+                  >
+                    Clear search
+                  </button>
+                </td>
+              </tr>
+            </template>
           </tbody>
         </table>
       </div>

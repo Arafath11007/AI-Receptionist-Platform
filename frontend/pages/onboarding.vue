@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   Bot,
@@ -87,26 +88,79 @@ function prevStep() {
   }
 }
 
+const isLoadingTenant = ref(false)
+
+interface TenantMeResponse {
+  id: string
+  name: string
+  slug: string
+  plan: string
+  status: string
+  business_profile?: {
+    id: string
+    tenant_id: string
+    industry: string | null
+    greeting: string | null
+    tone: string
+    escalation_email: string | null
+    business_hours_json: Record<string, unknown>
+  } | null
+}
+
+onMounted(async () => {
+  isLoadingTenant.value = true
+  try {
+    const tenant = await apiFetch<TenantMeResponse>('/tenants/me')
+    if (tenant) {
+      if (tenant.name) businessName.value = tenant.name
+      if (tenant.business_profile?.industry) industry.value = tenant.business_profile.industry
+      if (tenant.business_profile?.greeting) greetingMessage.value = tenant.business_profile.greeting
+      if (
+        tenant.business_profile?.tone === 'warm' ||
+        tenant.business_profile?.tone === 'professional' ||
+        tenant.business_profile?.tone === 'concise'
+      ) {
+        tone.value = tenant.business_profile.tone
+      }
+    }
+  } catch {
+    // Keep defaults if tenant fetch fails
+  } finally {
+    isLoadingTenant.value = false
+  }
+})
+
 async function completeOnboarding() {
   errorMessage.value = null
   isSaving.value = true
   try {
-    await apiFetch('/tenants/onboarding', {
+    await apiFetch('/tenants/me/profile', {
+      method: 'PATCH',
+      body: {
+        industry: industry.value,
+        tone: tone.value,
+        greeting: greetingMessage.value.trim(),
+      },
+    })
+
+    const branchName = businessName.value.trim()
+      ? `${businessName.value.trim()} — Main`
+      : 'Main Branch'
+
+    await apiFetch('/tenants/me/branches', {
       method: 'POST',
       body: {
-        business_name: businessName.value.trim(),
-        industry: industry.value,
+        name: branchName,
         timezone: timezone.value,
-        ai_persona: {
-          name: receptionistName.value.trim() || 'Aria',
-          tone: tone.value,
-          greeting: greetingMessage.value.trim(),
-        },
-        initial_channel: selectedChannel.value,
+        is_default: true,
       },
-    }).catch(() => undefined)
+    })
 
     await navigateTo('/dashboard')
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : 'Failed to save onboarding settings. Please try again.'
+    errorMessage.value = message
   } finally {
     isSaving.value = false
   }
@@ -129,6 +183,7 @@ async function completeOnboarding() {
           <li
             v-for="step in steps"
             :key="step.id"
+            :aria-current="currentStep === step.id ? 'step' : undefined"
             class="flex flex-1 flex-col items-center gap-1.5"
           >
             <div
@@ -158,9 +213,10 @@ async function completeOnboarding() {
     <div
       v-if="errorMessage"
       role="alert"
-      class="mb-4 rounded-lg border border-status-danger/30 bg-status-danger/10 p-3 text-sm text-status-danger"
+      class="mb-4 flex items-start gap-2.5 rounded-lg border border-status-danger/30 bg-status-danger/10 p-3 text-sm text-status-danger"
     >
-      {{ errorMessage }}
+      <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      <span>{{ errorMessage }}</span>
     </div>
 
     <!-- Step 1: Business Profile & Timezone -->
@@ -225,13 +281,14 @@ async function completeOnboarding() {
         >
       </div>
 
-      <div>
-        <span class="block text-sm font-medium text-ink">Tone of voice</span>
+      <div role="group" aria-labelledby="onboard-tone-label">
+        <span id="onboard-tone-label" class="block text-sm font-medium text-ink">Tone of voice</span>
         <div class="mt-1.5 grid grid-cols-3 gap-2">
           <button
             v-for="option in (['warm', 'professional', 'concise'] as const)"
             :key="option"
             type="button"
+            :aria-pressed="tone === option"
             class="rounded-lg border px-3 py-2 text-xs font-medium capitalize transition focus:outline-none focus:ring-2 focus:ring-accent/20"
             :class="
               tone === option
@@ -267,7 +324,8 @@ async function completeOnboarding() {
       <div class="space-y-2.5">
         <button
           type="button"
-          class="flex w-full items-center gap-3 rounded-xl border p-3.5 text-left transition"
+          :aria-pressed="selectedChannel === 'whatsapp'"
+          class="flex w-full items-center gap-3 rounded-xl border p-3.5 text-left transition focus:outline-none focus:ring-2 focus:ring-accent/20"
           :class="
             selectedChannel === 'whatsapp'
               ? 'border-accent bg-accent-light/50'
@@ -286,7 +344,8 @@ async function completeOnboarding() {
 
         <button
           type="button"
-          class="flex w-full items-center gap-3 rounded-xl border p-3.5 text-left transition"
+          :aria-pressed="selectedChannel === 'sms'"
+          class="flex w-full items-center gap-3 rounded-xl border p-3.5 text-left transition focus:outline-none focus:ring-2 focus:ring-accent/20"
           :class="
             selectedChannel === 'sms'
               ? 'border-accent bg-accent-light/50'
@@ -305,7 +364,8 @@ async function completeOnboarding() {
 
         <button
           type="button"
-          class="flex w-full items-center gap-3 rounded-xl border p-3.5 text-left transition"
+          :aria-pressed="selectedChannel === 'email'"
+          class="flex w-full items-center gap-3 rounded-xl border p-3.5 text-left transition focus:outline-none focus:ring-2 focus:ring-accent/20"
           :class="
             selectedChannel === 'email'
               ? 'border-accent bg-accent-light/50'

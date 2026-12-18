@@ -7,14 +7,19 @@
 ## 2. Test Execution Results
 - **Command**: `cd /home/c817/Documents/Works/Personal/AIReceptionistPlatform/frontend && npx playwright test`
 - **Configuration**: `frontend/playwright.config.ts` (`testDir: './tests/e2e'`, `baseURL: process.env.E2E_BASE_URL || 'http://localhost:3001'`, `trace: 'on-first-retry'`, `reporter: [['list'], ['html', { open: 'never' }]]`)
-- **Summary**: **0 passed, 1 failed** (1 test total, duration: `5.5s`)
+- **Summary**: **0 passed, 1 failed** (1 test total, duration: `9.6s`)
 - **Failure Details**:
   - **Test**: `[chromium] › tests/e2e/auth-dashboard.spec.ts:7:3 › Auth & Dashboard E2E Flow › login -> Dashboard KPIs -> Unified Inbox -> Bookings -> Log out`
   - **Error**: `Error: expect(page).toHaveURL(expected) failed`
-  - **Expected pattern**: `/\/$/`
-  - **Received string**: `"http://localhost:3001/login"`
-  - **Timeout**: `5000ms` (at `tests/e2e/auth-dashboard.spec.ts:15:24`)
-  - **Analysis**: The frontend server at `http://localhost:3001` is reachable and rendered `/login`, but submitting the login form (`owner@example.com` / `StrongPassword123!`) did not redirect to `/` within 5000ms (e.g. backend API at `8001` unavailable or test credentials not accepted).
+    - **Expected pattern**: `/\/$/`
+    - **Received string**: `"http://localhost:3001/login?email=owner@acme.local&password=Owner123!"`
+    - **Timeout**: `5000ms`
+  - **Call log**:
+    - `Expect "toHaveURL" with timeout 5000ms`
+    - `2 × locator resolved to <html lang="en">…</html> - unexpected value "http://localhost:3001/login?email=owner%40acme.local&password=Owner123%21"`
+    - `12 × locator resolved to <html lang="en">…</html> - unexpected value "http://localhost:3001/login?email=owner@acme.local&password=Owner123!"`
+  - **Location**: `tests/e2e/auth-dashboard.spec.ts:15:24`
+  - **Analysis**: With both the backend (`uvicorn` on port 8001) and frontend (`nuxt dev` on port 3001) running, the login form submitted as a standard GET query (`http://localhost:3001/login?email=owner@acme.local&password=Owner123!`) instead of redirecting to `/`, causing `expect(page).toHaveURL(/\/$/)` to time out after 5000ms.
 
 ## 3. Coverage of `tests/e2e/auth-dashboard.spec.ts`
 The spec file covers a single end-to-end user journey (`Auth & Dashboard E2E Flow`):

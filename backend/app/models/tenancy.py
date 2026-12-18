@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -69,9 +69,54 @@ class User(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(32), default="staff", nullable=False)
+    role_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("roles.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
+    all_branches: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     tenant: Mapped["Tenant"] = relationship(back_populates="users")
+
+
+class Role(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """System or tenant-custom RBAC role with module/action permissions."""
+
+    __tablename__ = "roles"
+
+    tenant_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="CASCADE"),
+        index=True,
+        nullable=True,
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    slug: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    is_system: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    permissions_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        default=dict,
+        nullable=False,
+    )
+
+
+class UserBranch(Base):
+    """Association table mapping users to allowed branches."""
+
+    __tablename__ = "user_branches"
+
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    branch_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("branches.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
 
 
 class BusinessProfile(UUIDPrimaryKeyMixin, Base):
@@ -104,3 +149,24 @@ class BusinessProfile(UUIDPrimaryKeyMixin, Base):
     )
 
     tenant: Mapped["Tenant"] = relationship(back_populates="business_profile")
+
+
+class ChannelConnection(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
+    """Per-tenant messaging channel provider configuration."""
+
+    __tablename__ = "channel_connections"
+    __table_args__ = (UniqueConstraint("tenant_id", "channel", name="uq_tenant_channel"),)
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    channel: Mapped[str] = mapped_column(String(32), nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    config_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        default=dict,
+        nullable=False,
+    )

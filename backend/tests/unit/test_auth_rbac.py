@@ -81,9 +81,10 @@ def test_rbac_require_roles_allows_super_admin_everywhere() -> None:
     assert require_roles("owner")(super_admin) is super_admin
 
 
-def test_get_tenant_id_helper() -> None:
+@pytest.mark.asyncio
+async def test_get_tenant_id_helper() -> None:
     user = _make_user(role="staff")
-    assert get_tenant_id(user) == user.tenant_id
+    assert await get_tenant_id(user, db=None, x_tenant_id=None) == user.tenant_id
 
 
 def test_missing_token_returns_401() -> None:

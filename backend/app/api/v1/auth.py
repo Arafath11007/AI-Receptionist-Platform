@@ -1,4 +1,5 @@
 import re
+from datetime import timedelta
 from typing import Annotated
 from uuid import UUID
 
@@ -13,6 +14,7 @@ from app.core.errors import AppError
 from app.core.rate_limit import rate_limit_dependency
 from app.core.revocation import is_token_revoked, revoke_token
 from app.core.security import (
+    _create_token,
     create_access_token,
     create_refresh_token,
     decode_token,
@@ -20,6 +22,7 @@ from app.core.security import (
     verify_password,
 )
 from app.db.session import get_db
+from app.models.audit import AuditEvent
 from app.models.tenancy import Branch, BusinessProfile, Tenant, User
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -52,6 +55,27 @@ class RefreshRequest(BaseModel):
     """Payload for refreshing an access token."""
 
     refresh_token: str = Field(min_length=1)
+
+
+class ForgotPasswordRequest(BaseModel):
+    """Payload for requesting a password reset link."""
+
+    email: str = Field(min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class ResetPasswordRequest(BaseModel):
+    """Payload for resetting a user's password with a reset token."""
+
+    token: str = Field(min_length=1)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class AcceptInviteRequest(BaseModel):
+    """Payload for accepting a staff invite and setting initial credentials."""
+
+    token: str = Field(min_length=1)
+    full_name: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=8, max_length=128)
 
 
 class TokenResponse(BaseModel):
@@ -259,3 +283,113 @@ async def logout(
         except (ValueError, TypeError):
             pass
     return {"status": "ok"}
+
+
+def _decode_purpose_token(token: str, expected_type: str) -> UUID:
+    """Decode a purpose-scoped JWT and return the subject user UUID."""
+    try:
+        claims = decode_token(token, expected_type=expected_type)
+        return UUID(claims["sub"])
+    except (ValueError, KeyError) as exc:
+        raise AppError(
+            status_code=400,
+            code="INVALID_TOKEN",
+            message="Invalid or expired token.",
+        ) from exc
+
+
+@router.post("/forgot-password")
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, str]:
+    """Request a password reset token without revealing whether the email exists."""
+    result = await db.execute(select(User).where(User.email == payload.email.lower()))
+    user = result.scalar_one_or_none()
+    if user is not None and user.is_active:
+        _create_token(
+            subject=user.id,
+            tenant_id=user.tenant_id,
+            role=user.role,
+            token_type="password_reset",
+            expires_delta=timedelta(hours=1),
+        )
+    return {"status": "ok", "message": "If an account exists, a reset link has been sent."}
+
+
+@router.post("/reset-password")
+async def reset_password(
+    payload: ResetPasswordRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, str]:
+    """Reset a user's password using a valid password_reset token."""
+    user_id = _decode_purpose_token(payload.token, "password_reset")
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalar_one_or_none()
+    if user is None or not user.is_active:
+        raise AppError(
+            status_code=400,
+            code="INVALID_TOKEN",
+            message="Invalid or expired token.",
+        )
+
+    user.hashed_password = hash_password(payload.new_password)
+    db.add(
+        AuditEvent(
+            tenant_id=user.tenant_id,
+            actor_user_id=user.id,
+            action="user.password_reset",
+            resource_type="user",
+            resource_id=str(user.id),
+        )
+    )
+    await db.commit()
+    return {"status": "ok"}
+
+
+@router.post("/accept-invite", response_model=AuthResponse)
+async def accept_invite(
+    payload: AcceptInviteRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> AuthResponse:
+    """Accept a staff invite token, activate the user, and return auth tokens."""
+    user_id = _decode_purpose_token(payload.token, "staff_invite")
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalar_one_or_none()
+    if user is None:
+        raise AppError(
+            status_code=400,
+            code="INVALID_TOKEN",
+            message="Invalid or expired token.",
+        )
+
+    user.full_name = payload.full_name
+    user.hashed_password = hash_password(payload.password)
+    user.is_active = True
+    db.add(
+        AuditEvent(
+            tenant_id=user.tenant_id,
+            actor_user_id=user.id,
+            action="user.invite_accepted",
+            resource_type="user",
+            resource_id=str(user.id),
+        )
+    )
+    await db.commit()
+    await db.refresh(user)
+
+    access_token = create_access_token(
+        subject=user.id,
+        tenant_id=user.tenant_id,
+        role=user.role,
+    )
+    refresh_token = create_refresh_token(
+        subject=user.id,
+        tenant_id=user.tenant_id,
+        role=user.role,
+    )
+    return AuthResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        user=UserResponse.model_validate(user),
+    )

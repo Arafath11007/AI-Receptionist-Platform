@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -12,7 +12,8 @@ from app.core.errors import AppError
 from app.db.session import get_db
 from app.models.audit import AuditEvent
 from app.models.booking import Booking
-from app.models.inbox import Conversation, Customer, Escalation
+from app.models.inbox import Conversation, Customer, Escalation, Message
+from app.models.knowledge import KnowledgeItem
 from app.models.tenancy import User
 
 router = APIRouter(tags=["analytics"])
@@ -24,6 +25,23 @@ class AnalyticsSummaryResponse(BaseModel):
     escalation_count: int
     confirmed_bookings: int
     pending_sync_bookings: int
+
+
+class UsageMeteringResponse(BaseModel):
+    tenant_id: UUID
+    conversations_count: int
+    messages_count: int
+    ai_messages_count: int
+    bookings_count: int
+    escalations_count: int
+    knowledge_items_count: int
+
+
+class TenantExportResponse(BaseModel):
+    tenant_id: UUID
+    exported_at: datetime
+    summary: AnalyticsSummaryResponse
+    usage: UsageMeteringResponse
 
 
 class AuditEventOut(BaseModel):
@@ -153,26 +171,108 @@ async def get_analytics_summary(
     )
 
 
+@router.get("/analytics/usage", response_model=UsageMeteringResponse)
+async def get_usage_metering(
+    tenant_id: Annotated[UUID, Depends(get_tenant_id)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> UsageMeteringResponse:
+    """Return tenant-scoped usage metering counters."""
+    conversations_count = (
+        await db.scalar(
+            select(func.count(Conversation.id)).where(Conversation.tenant_id == tenant_id)
+        )
+        or 0
+    )
+    messages_count = (
+        await db.scalar(
+            select(func.count(Message.id)).where(Message.tenant_id == tenant_id)
+        )
+        or 0
+    )
+    ai_messages_count = (
+        await db.scalar(
+            select(func.count(Message.id)).where(
+                Message.tenant_id == tenant_id,
+                Message.sender_type == "ai",
+            )
+        )
+        or 0
+    )
+    bookings_count = (
+        await db.scalar(
+            select(func.count(Booking.id)).where(Booking.tenant_id == tenant_id)
+        )
+        or 0
+    )
+    escalations_count = (
+        await db.scalar(
+            select(func.count(Escalation.id)).where(Escalation.tenant_id == tenant_id)
+        )
+        or 0
+    )
+    knowledge_items_count = (
+        await db.scalar(
+            select(func.count(KnowledgeItem.id)).where(
+                KnowledgeItem.tenant_id == tenant_id
+            )
+        )
+        or 0
+    )
+
+    return UsageMeteringResponse(
+        tenant_id=tenant_id,
+        conversations_count=conversations_count,
+        messages_count=messages_count,
+        ai_messages_count=ai_messages_count,
+        bookings_count=bookings_count,
+        escalations_count=escalations_count,
+        knowledge_items_count=knowledge_items_count,
+    )
+
+
+@router.get("/analytics/export", response_model=TenantExportResponse)
+async def export_tenant_analytics(
+    current_user: Annotated[User, Depends(require_roles("owner", "admin"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> TenantExportResponse:
+    """Export tenant-level analytics summary and usage metering (owner/admin only)."""
+    tenant_id = current_user.tenant_id
+    summary = await get_analytics_summary(tenant_id=tenant_id, db=db)
+    usage = await get_usage_metering(tenant_id=tenant_id, db=db)
+    return TenantExportResponse(
+        tenant_id=tenant_id,
+        exported_at=datetime.now(UTC),
+        summary=summary,
+        usage=usage,
+    )
+
+
 @router.get("/audit-events", response_model=AuditEventListResponse)
 async def list_audit_events(
     current_user: Annotated[User, Depends(require_roles("owner", "admin"))],
     db: Annotated[AsyncSession, Depends(get_db)],
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    action: str | None = Query(default=None),
+    resource_type: str | None = Query(default=None),
 ) -> AuditEventListResponse:
     """List tenant-scoped audit events (restricted to owner and admin roles)."""
     tenant_id = current_user.tenant_id
 
+    filters = [AuditEvent.tenant_id == tenant_id]
+    if action is not None:
+        filters.append(AuditEvent.action == action)
+    if resource_type is not None:
+        filters.append(AuditEvent.resource_type == resource_type)
+
     total = (
-        await db.scalar(
-            select(func.count(AuditEvent.id)).where(AuditEvent.tenant_id == tenant_id)
-        )
+        await db.scalar(select(func.count(AuditEvent.id)).where(*filters))
         or 0
     )
 
     result = await db.execute(
         select(AuditEvent)
-        .where(AuditEvent.tenant_id == tenant_id)
+        .where(*filters)
         .order_by(AuditEvent.created_at.desc())
         .limit(limit)
         .offset(offset)

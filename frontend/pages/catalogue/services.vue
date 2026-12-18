@@ -82,7 +82,8 @@ function formatPrice(price: number | null): string {
 }
 
 async function toggleActive(service: ServiceItem) {
-  const nextActive = !service.active
+  const nextActive = !(service.is_active ?? service.active)
+  service.is_active = nextActive
   service.active = nextActive
   try {
     await apiFetch(`/catalogue/services/${service.id}`, {
@@ -90,7 +91,7 @@ async function toggleActive(service: ServiceItem) {
       body: { active: nextActive },
     })
   } catch {
-    // Graceful local fallback
+    usingFallback.value = true
   }
 }
 
@@ -167,8 +168,16 @@ async function createService() {
     </div>
 
     <div v-else class="card overflow-hidden">
-      <div v-if="services.length === 0" class="p-8 text-center text-sm text-ink-muted">
-        No services configured yet.
+      <div v-if="services.length === 0" class="flex flex-col items-center justify-center p-10 text-center">
+        <Clock class="h-8 w-8 text-ink-muted" aria-hidden="true" />
+        <p class="mt-3 text-sm font-medium text-ink">No services configured yet</p>
+        <p class="mt-1 text-xs text-ink-muted">
+          Add bookable services with durations and pricing for your AI receptionist.
+        </p>
+        <button type="button" class="btn-secondary mt-4" @click="openModal">
+          <Plus class="h-4 w-4" aria-hidden="true" />
+          New Service
+        </button>
       </div>
       <div v-else class="overflow-x-auto">
         <table class="min-w-full divide-y divide-border text-left text-sm">
@@ -196,15 +205,15 @@ async function createService() {
                 <button
                   type="button"
                   role="switch"
-                  :aria-checked="srv.active"
+                  :aria-checked="srv.is_active ?? srv.active"
                   :aria-label="`Toggle ${srv.name} active status`"
                   class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2"
-                  :class="srv.active ? 'bg-accent' : 'bg-slate-200'"
+                  :class="(srv.is_active ?? srv.active) ? 'bg-accent' : 'bg-slate-200'"
                   @click="toggleActive(srv)"
                 >
                   <span
                     class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200"
-                    :class="srv.active ? 'translate-x-4' : 'translate-x-0'"
+                    :class="(srv.is_active ?? srv.active) ? 'translate-x-4' : 'translate-x-0'"
                   />
                 </button>
               </td>
@@ -237,7 +246,7 @@ async function createService() {
         </div>
 
         <form class="mt-4 space-y-4" @submit.prevent="createService">
-          <div v-if="formError" class="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">
+          <div v-if="formError" class="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700" role="alert">
             {{ formError }}
           </div>
 

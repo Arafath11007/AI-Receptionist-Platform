@@ -77,14 +77,39 @@ const channelIcons = {
   voice: Mic,
 } as const
 
+interface BackendAnalyticsSummaryResponse {
+  total_conversations?: number
+  ai_resolution_rate?: number
+  escalation_count?: number
+  confirmed_bookings?: number
+  pending_sync_bookings?: number
+  totalConversations?: number
+  totalConversationsDelta?: string
+  aiResolutionRate?: number
+  aiResolutionRateDelta?: string
+  escalations?: number
+  escalationsDelta?: string
+  confirmedBookings?: number
+  confirmedBookingsDelta?: string
+  channels?: ChannelMetric[]
+  bookingConversion?: BookingConversionSummary
+}
+
 async function loadAnalytics() {
   loading.value = true
   usingFallback.value = false
   try {
-    const data = await apiFetch<Partial<AnalyticsSummaryResponse>>('/analytics/summary')
+    const data = await apiFetch<BackendAnalyticsSummaryResponse>('/analytics/summary')
     summary.value = {
       ...FALLBACK_ANALYTICS,
-      ...data,
+      totalConversations: data.total_conversations ?? data.totalConversations ?? FALLBACK_ANALYTICS.totalConversations,
+      totalConversationsDelta: data.totalConversationsDelta,
+      aiResolutionRate: data.ai_resolution_rate ?? data.aiResolutionRate ?? FALLBACK_ANALYTICS.aiResolutionRate,
+      aiResolutionRateDelta: data.aiResolutionRateDelta,
+      escalations: data.escalation_count ?? data.escalations ?? FALLBACK_ANALYTICS.escalations,
+      escalationsDelta: data.escalationsDelta,
+      confirmedBookings: data.confirmed_bookings ?? data.confirmedBookings ?? FALLBACK_ANALYTICS.confirmedBookings,
+      confirmedBookingsDelta: data.confirmedBookingsDelta,
       channels: data.channels?.length ? data.channels : FALLBACK_ANALYTICS.channels,
       bookingConversion: data.bookingConversion ?? FALLBACK_ANALYTICS.bookingConversion,
     }
@@ -146,7 +171,7 @@ const conversionStages = computed(() => {
     </div>
 
     <!-- KPI StatCards -->
-    <section aria-label="Key performance indicators" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+    <section aria-label="Key performance indicators" :aria-busy="loading" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <UiStatCard
         label="Total Conversations"
         :value="summary.totalConversations.toLocaleString()"
@@ -211,7 +236,14 @@ const conversionStages = computed(() => {
                 </p>
               </div>
             </div>
-            <div class="h-2 w-full overflow-hidden rounded-full bg-surface-subtle">
+            <div
+              role="progressbar"
+              :aria-valuenow="ch.sharePct"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              :aria-label="`${ch.label} conversation share`"
+              class="h-2 w-full overflow-hidden rounded-full bg-surface-subtle"
+            >
               <div
                 class="h-full rounded-full bg-accent transition-all duration-300"
                 :style="{ width: `${ch.sharePct}%` }"
@@ -247,7 +279,14 @@ const conversionStages = computed(() => {
                 <span class="ml-1 text-xs font-normal text-ink-subtle">({{ stage.pct }}%)</span>
               </span>
             </div>
-            <div class="h-2 w-full overflow-hidden rounded-full bg-surface-subtle">
+            <div
+              role="progressbar"
+              :aria-valuenow="stage.pct"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              :aria-label="stage.label"
+              class="h-2 w-full overflow-hidden rounded-full bg-surface-subtle"
+            >
               <div
                 class="h-full rounded-full bg-emerald-500 transition-all duration-300"
                 :style="{ width: `${stage.pct}%` }"

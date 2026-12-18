@@ -6,6 +6,16 @@ import { useAuthStore } from '~/stores/auth'
 const ui = useUIStore()
 const authStore = useAuthStore()
 
+const isSuperAdminWithoutTenant = computed(
+  () => authStore.user?.role === 'super_admin' && !authStore.isImpersonating,
+)
+
+const workspaceLabel = computed(() => {
+  if (isSuperAdminWithoutTenant.value) return 'Platform Admin'
+  if (authStore.isImpersonating && authStore.tenant?.name) return authStore.tenant.name
+  return ui.activeWorkspace
+})
+
 async function handleLogout() {
   authStore.logout()
   await navigateTo('/login')
@@ -31,7 +41,7 @@ async function handleLogout() {
         </div>
         <div class="min-w-0">
           <div class="flex items-center gap-1.5">
-            <span class="truncate text-sm font-semibold text-ink">{{ ui.activeWorkspace }}</span>
+            <span class="truncate text-sm font-semibold text-ink">{{ workspaceLabel }}</span>
             <ChevronDown class="h-3.5 w-3.5 shrink-0 text-ink-subtle" aria-hidden="true" />
           </div>
           <p class="hidden sm:block truncate text-xs text-ink-subtle">{{ ui.activeBranch }}</p>
@@ -56,6 +66,7 @@ async function handleLogout() {
 
       <!-- AI Receptionist Status Pill -->
       <button
+        v-if="!isSuperAdminWithoutTenant"
         type="button"
         class="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition-colors"
         :class="

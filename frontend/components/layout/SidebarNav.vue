@@ -20,35 +20,50 @@ const ui = useUIStore()
 const authStore = useAuthStore()
 const route = useRoute()
 
-const navGroups = computed(() => [
-  {
-    label: 'Operations',
-    items: [
-      { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-      { to: '/inbox', label: 'Unified Inbox', icon: Inbox },
-      { to: '/escalations', label: 'Escalations', icon: AlertTriangle, badge: true },
-      { to: '/bookings', label: 'Bookings', icon: CalendarDays },
-      { to: '/customers', label: 'Customers', icon: Users },
-      { to: '/analytics', label: 'Analytics', icon: BarChart3 },
-    ],
-  },
-  {
-    label: 'AI Receptionist',
-    items: [
-      { to: '/ai/instructions', label: 'AI Instructions', icon: Bot },
-      { to: '/ai/knowledge', label: 'Knowledge', icon: BookOpen },
-    ],
-  },
-  {
-    label: 'Management',
-    items: [
-      { to: '/settings', label: 'Settings', icon: Settings },
-      ...(authStore.user?.role === 'super_admin'
-        ? [{ to: '/admin', label: 'Admin', icon: Shield }]
-        : []),
-    ],
-  },
-])
+const isSuperAdminWithoutTenant = computed(
+  () => authStore.user?.role === 'super_admin' && !authStore.isImpersonating,
+)
+
+const navGroups = computed(() => {
+  if (isSuperAdminWithoutTenant.value) {
+    return [
+      {
+        label: 'Platform',
+        items: [{ to: '/admin', label: 'Tenant Directory', icon: Shield }],
+      },
+    ]
+  }
+
+  return [
+    {
+      label: 'Operations',
+      items: [
+        { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+        { to: '/inbox', label: 'Unified Inbox', icon: Inbox },
+        { to: '/escalations', label: 'Escalations', icon: AlertTriangle, badge: true },
+        { to: '/bookings', label: 'Bookings', icon: CalendarDays },
+        { to: '/customers', label: 'Customers', icon: Users },
+        { to: '/analytics', label: 'Analytics', icon: BarChart3 },
+      ],
+    },
+    {
+      label: 'AI Receptionist',
+      items: [
+        { to: '/ai/instructions', label: 'AI Instructions', icon: Bot },
+        { to: '/ai/knowledge', label: 'Knowledge', icon: BookOpen },
+      ],
+    },
+    {
+      label: 'Management',
+      items: [
+        { to: '/settings', label: 'Settings', icon: Settings },
+        ...(authStore.user?.role === 'super_admin'
+          ? [{ to: '/admin', label: 'Tenant Directory', icon: Shield }]
+          : []),
+      ],
+    },
+  ]
+})
 
 const isActive = (path: string) => {
   if (path === '/') return route.path === '/'
@@ -65,7 +80,7 @@ const isActive = (path: string) => {
     <!-- Brand Header -->
     <div class="flex h-16 items-center justify-between border-b border-border px-4">
       <NuxtLink
-        to="/"
+        :to="isSuperAdminWithoutTenant ? '/admin' : '/'"
         class="flex items-center gap-2.5 overflow-hidden rounded-md focus-visible:outline-2 focus-visible:outline-accent"
       >
         <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-white font-semibold text-sm">

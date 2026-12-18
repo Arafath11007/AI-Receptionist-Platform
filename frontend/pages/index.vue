@@ -52,10 +52,38 @@ const DEFAULT_KPIS: DashboardKpi[] = [
 
 const kpis = ref<DashboardKpi[]>(DEFAULT_KPIS)
 
+interface EscalationItem {
+  id: string
+  customer: string
+  channel: string
+  reason: string
+  time: string
+  status: 'escalated' | 'human-takeover'
+}
+
+interface BookingItem {
+  id: string
+  customer: string
+  service: string
+  practitioner: string
+  time: string
+  syncStatus: 'confirmed' | 'pending-sync'
+  syncLabel: string
+}
+
+const recentEscalations = ref<EscalationItem[]>([])
+const upcomingBookings = ref<BookingItem[]>([])
+
 onMounted(async () => {
-  try {
-    const { apiFetch } = useApi()
-    const data = await apiFetch<AnalyticsSummary>('/analytics/summary')
+  const { apiFetch } = useApi()
+  const [summaryRes, escRes, bookingsRes] = await Promise.allSettled([
+    apiFetch<AnalyticsSummary>('/analytics/summary'),
+    apiFetch<Array<Record<string, unknown>>>('/escalations'),
+    apiFetch<Array<Record<string, unknown>>>('/bookings'),
+  ])
+
+  if (summaryRes.status === 'fulfilled') {
+    const data = summaryRes.value
     kpis.value = [
       {
         label: 'Open conversations',
@@ -82,67 +110,36 @@ onMounted(async () => {
         deltaType: 'positive',
       },
     ]
-  } catch {
+  } else {
     kpis.value = DEFAULT_KPIS
   }
+
+  if (escRes.status === 'fulfilled' && Array.isArray(escRes.value)) {
+    recentEscalations.value = escRes.value.slice(0, 5).map((e) => ({
+      id: String(e.id ?? ''),
+      customer: String(e.customer_name ?? e.customerName ?? 'Customer'),
+      channel: String(e.channel ?? 'whatsapp').toUpperCase(),
+      reason: String(e.reason ?? 'Escalated for human review'),
+      time: String(e.created_at ?? e.createdAt ?? 'Just now'),
+      status: e.status === 'human-takeover' ? 'human-takeover' : 'escalated',
+    }))
+  }
+
+  if (bookingsRes.status === 'fulfilled' && Array.isArray(bookingsRes.value)) {
+    upcomingBookings.value = bookingsRes.value.slice(0, 5).map((b) => {
+      const synced = b.sync_status === 'confirmed' || b.status === 'confirmed'
+      return {
+        id: String(b.id ?? ''),
+        customer: String(b.customer_name ?? b.customerName ?? 'Customer'),
+        service: String(b.service_name ?? b.serviceName ?? 'Appointment'),
+        practitioner: String(b.practitioner_name ?? b.practitionerName ?? 'Staff'),
+        time: String(b.start_time ?? b.startTime ?? ''),
+        syncStatus: synced ? 'confirmed' : 'pending-sync',
+        syncLabel: synced ? 'Synced' : 'Pending Sync',
+      }
+    })
+  }
 })
-
-const recentEscalations = [
-  {
-    id: 'esc-1',
-    customer: 'Marcus Vance',
-    channel: 'WhatsApp',
-    reason: 'Requested custom insurance billing breakdown',
-    time: '6m ago',
-    status: 'escalated' as const,
-  },
-  {
-    id: 'esc-2',
-    customer: 'Elena Rostova',
-    channel: 'SMS',
-    reason: 'Urgent same-day root canal inquiry',
-    time: '19m ago',
-    status: 'escalated' as const,
-  },
-  {
-    id: 'esc-3',
-    customer: 'David Kim',
-    channel: 'Email',
-    reason: 'Reschedule conflict with external calendar',
-    time: '42m ago',
-    status: 'human-takeover' as const,
-  },
-]
-
-const upcomingBookings = [
-  {
-    id: 'bk-1',
-    customer: 'Hannah Abbott',
-    service: 'Dental Hygiene & Checkup',
-    practitioner: 'Dr. Patel',
-    time: '10:30 AM',
-    syncStatus: 'confirmed' as const,
-    syncLabel: 'Synced',
-  },
-  {
-    id: 'bk-2',
-    customer: 'Liam O’Connor',
-    service: 'Invisalign Consultation',
-    practitioner: 'Dr. Rivera',
-    time: '11:15 AM',
-    syncStatus: 'confirmed' as const,
-    syncLabel: 'Synced',
-  },
-  {
-    id: 'bk-3',
-    customer: 'Priya Sharma',
-    service: 'Emergency Assessment',
-    practitioner: 'Dr. Patel',
-    time: '1:00 PM',
-    syncStatus: 'pending-sync' as const,
-    syncLabel: 'Pending Sync',
-  },
-]
 </script>
 
 <template>

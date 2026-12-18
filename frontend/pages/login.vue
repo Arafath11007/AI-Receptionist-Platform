@@ -93,17 +93,26 @@ async function handleSubmit() {
             placeholder="you@company.com"
             class="block w-full rounded-lg border border-border bg-surface py-2 pl-9 pr-3 text-sm text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
             :aria-invalid="Boolean(emailError)"
+            :aria-describedby="emailError ? 'login-email-error' : undefined"
           >
         </div>
-        <p v-if="emailError" class="mt-1 text-xs text-status-danger">
+        <p v-if="emailError" id="login-email-error" class="mt-1 text-xs text-status-danger">
           {{ emailError }}
         </p>
       </div>
 
       <div>
-        <label for="login-password" class="block text-sm font-medium text-ink">
-          Password
-        </label>
+        <div class="flex items-center justify-between">
+          <label for="login-password" class="block text-sm font-medium text-ink">
+            Password
+          </label>
+          <NuxtLink
+            to="/forgot-password"
+            class="text-xs font-medium text-accent hover:text-accent-hover focus:outline-none focus:underline"
+          >
+            Forgot password?
+          </NuxtLink>
+        </div>
         <div class="relative mt-1.5">
           <Lock
             class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle"

@@ -32,6 +32,8 @@ class Customer(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
         nullable=False,
     )
     consent_status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
+    tags: Mapped[list[str]] = mapped_column(JSONType, default=list, nullable=False)
+    internal_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     conversations: Mapped[list["Conversation"]] = relationship(
         back_populates="customer",
