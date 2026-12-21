@@ -73,7 +73,7 @@ async def _get_google_calendar_connection(
 
 @router.get("/auth-url", response_model=GoogleCalendarAuthUrlResponse)
 async def get_google_calendar_auth_url(
-    current_user: Annotated[User, Depends(require_roles("owner", "admin"))],
+    current_user: Annotated[User, Depends(require_roles("owner", "admin", "super_admin"))],
 ) -> GoogleCalendarAuthUrlResponse:
     """Generate a Google OAuth2 authorization URL with a signed state JWT."""
     settings = get_settings()

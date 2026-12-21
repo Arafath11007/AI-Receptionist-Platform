@@ -1,3 +1,4 @@
+import contextlib
 import re
 from datetime import timedelta
 from typing import Annotated
@@ -24,6 +25,7 @@ from app.core.security import (
 from app.db.session import get_db
 from app.models.audit import AuditEvent
 from app.models.tenancy import Branch, BusinessProfile, Tenant, User
+from app.services.channels.email import send_smtp_email
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -307,13 +309,22 @@ async def forgot_password(
     result = await db.execute(select(User).where(User.email == payload.email.lower()))
     user = result.scalar_one_or_none()
     if user is not None and user.is_active:
-        _create_token(
+        reset_token = _create_token(
             subject=user.id,
             tenant_id=user.tenant_id,
             role=user.role,
             token_type="password_reset",
             expires_delta=timedelta(hours=1),
         )
+        with contextlib.suppress(Exception):
+            await send_smtp_email(
+                to_email=user.email,
+                subject="Reset your password",
+                body=(
+                    "Use this link to reset your password: "
+                    f"http://localhost:3001/reset-password?token={reset_token}"
+                ),
+            )
     return {"status": "ok", "message": "If an account exists, a reset link has been sent."}
 
 
