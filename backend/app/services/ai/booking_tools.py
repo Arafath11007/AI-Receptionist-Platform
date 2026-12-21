@@ -178,6 +178,7 @@ async def create_booking_tool(
     resource_id: UUID,
     start_at: datetime,
     end_at: datetime | None = None,
+    customer_id: UUID | None = None,
 ) -> dict[str, Any]:
     """Create a confirmed Booking after checking for overlaps."""
     service = (
@@ -229,6 +230,7 @@ async def create_booking_tool(
         tenant_id=tenant_id,
         service_id=service_id,
         resource_id=resource_id,
+        customer_id=customer_id,
         start_at=start_at,
         end_at=end_at,
         status="confirmed",

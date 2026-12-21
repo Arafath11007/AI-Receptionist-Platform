@@ -22,12 +22,14 @@ class WhatsAppAdapter(ChannelAdapter):
         access_token: str,
         phone_number_id: str,
         api_version: str = "v19.0",
+        openwa_url: str | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.app_secret = app_secret
         self.access_token = access_token
         self.phone_number_id = phone_number_id
         self.api_version = api_version
+        self.openwa_url = openwa_url
         self._client = client
 
     def verify_signature(self, headers: dict[str, str], body: bytes) -> bool:
@@ -94,7 +96,26 @@ class WhatsAppAdapter(ChannelAdapter):
         return messages
 
     async def send_message(self, message: OutboundMessage) -> str:
-        """Dispatch an outbound WhatsApp text message via Meta Graph API."""
+        """Dispatch an outbound WhatsApp text message via OpenWA (dev) or Meta Graph API."""
+        if self.openwa_url:
+            chat_id = message.recipient_identifier
+            if "@" not in chat_id:
+                chat_id = f"{chat_id.lstrip('+')}@c.us"
+            url = f"{self.openwa_url.rstrip('/')}/sendText"
+            body = {"args": {"to": chat_id, "content": message.content}}
+            try:
+                if self._client is not None:
+                    response = await self._client.post(url, json=body)
+                else:
+                    async with httpx.AsyncClient(timeout=10.0) as client:
+                        response = await client.post(url, json=body)
+                response.raise_for_status()
+                data = response.json() if response.content else {}
+                return str(data.get("response") or data.get("id") or "openwa-sent")
+            except httpx.HTTPError as exc:
+                logger.error("OpenWA send_message failed: %s", exc)
+                raise RuntimeError(f"OpenWA API request failed: {exc}") from exc
+
         url = f"https://graph.facebook.com/{self.api_version}/{self.phone_number_id}/messages"
         headers = {
             "Authorization": f"Bearer {self.access_token}",

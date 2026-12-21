@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     STRIPE_PRICE_PRO: str = ""
     STRIPE_PRICE_ENTERPRISE: str = ""
 
+    WHATSAPP_VERIFY_TOKEN: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:

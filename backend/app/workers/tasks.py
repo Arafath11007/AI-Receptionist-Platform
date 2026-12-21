@@ -11,6 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.booking import Booking
 from app.models.inbox import Customer
+from app.models.tenancy import ChannelConnection
+from app.services.channels.base import OutboundMessage
+from app.services.channels.email import send_smtp_email
+from app.services.channels.whatsapp import WhatsAppAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +72,7 @@ async def dispatch_booking_reminders(
     for delta, sent_col, attr_name, count_key in windows:
         rows = (
             await db.execute(
-                select(Booking, Customer.consent_status)
+                select(Booking, Customer.consent_status, Customer.phone, Customer.email)
                 .outerjoin(Customer, Booking.customer_id == Customer.id)
                 .where(
                     Booking.status == "confirmed",
@@ -79,10 +83,84 @@ async def dispatch_booking_reminders(
             )
         ).all()
 
-        for booking, consent_status in rows:
+        for row in rows:
+            booking, consent_status, customer_phone = row[0], row[1], row[2]
+            customer_email = row[3] if len(row) > 3 else None
             if consent_status == "opted_out":
                 counts["skipped_opted_out"] += 1
                 continue
+            if customer_phone:
+                conn = (
+                    await db.execute(
+                        select(ChannelConnection).where(
+                            ChannelConnection.tenant_id == booking.tenant_id,
+                            ChannelConnection.channel == "whatsapp",
+                            ChannelConnection.is_enabled.is_(True),
+                        )
+                    )
+                ).scalar_one_or_none()
+                if conn is not None:
+                    config = conn.config_json or {}
+                    reminder_label = "24h" if count_key == "sent_24h" else "2h"
+                    text = (
+                        f"Reminder: your appointment is in {reminder_label} "
+                        f"at {booking.start_at.isoformat()}."
+                    )
+                    try:
+                        adapter_kwargs: dict[str, Any] = {
+                            "app_secret": config.get("app_secret", ""),
+                            "access_token": config.get("access_token", ""),
+                            "phone_number_id": config.get("phone_number_id", ""),
+                        }
+                        if config.get("openwa_url"):
+                            adapter_kwargs["openwa_url"] = config["openwa_url"]
+                        adapter = WhatsAppAdapter(**adapter_kwargs)
+                        await adapter.send_message(
+                            OutboundMessage(
+                                channel="whatsapp",
+                                recipient_identifier=customer_phone,
+                                content=text,
+                                metadata=config,
+                            )
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Failed to send %s WhatsApp reminder for booking_id=%s",
+                            reminder_label,
+                            booking.id,
+                        )
+            if customer_email:
+                email_conn = (
+                    await db.execute(
+                        select(ChannelConnection).where(
+                            ChannelConnection.tenant_id == booking.tenant_id,
+                            ChannelConnection.channel == "email",
+                            ChannelConnection.is_enabled.is_(True),
+                        )
+                    )
+                ).scalar_one_or_none()
+                email_cfg = (email_conn.config_json or {}) if email_conn is not None else {}
+                reminder_label = "24h" if count_key == "sent_24h" else "2h"
+                try:
+                    await send_smtp_email(
+                        to_email=customer_email,
+                        subject=f"Appointment Reminder ({reminder_label})",
+                        body=(
+                            f"Reminder: your appointment is in {reminder_label} "
+                            f"at {booking.start_at.isoformat()}."
+                        ),
+                        smtp_host=email_cfg.get("smtp_host", "localhost"),
+                        smtp_port=int(email_cfg.get("smtp_port", 1025)),
+                        smtp_user=email_cfg.get("smtp_user") or None,
+                        smtp_password=email_cfg.get("smtp_password") or None,
+                        from_email=email_cfg.get("from_email", "noreply@aireceptionist.local"),
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to send %s email reminder for booking_id=%s",
+                        reminder_label,
+                        booking.id,
+                    )
             setattr(booking, attr_name, current_time)
             counts[count_key] += 1
 

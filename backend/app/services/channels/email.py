@@ -1,7 +1,10 @@
+import asyncio
 import hashlib
 import hmac
 import logging
+import smtplib
 from datetime import UTC, datetime
+from email.message import EmailMessage
 from typing import Any
 from uuid import uuid4
 
@@ -141,3 +144,30 @@ class EmailChannelAdapter(ChannelAdapter):
 
         data = response.json() if response.content else {}
         return str(data.get("id") or data.get("message_id") or f"email-out-{uuid4()}")
+
+
+async def send_smtp_email(
+    to_email: str,
+    subject: str,
+    body: str,
+    smtp_host: str = "localhost",
+    smtp_port: int = 1025,
+    smtp_user: str | None = None,
+    smtp_password: str | None = None,
+    from_email: str = "noreply@aireceptionist.local",
+) -> None:
+    """Send an email via SMTP (defaults to local Mailpit on localhost:1025)."""
+    msg = EmailMessage()
+    msg["From"] = smtp_user or from_email
+    msg["To"] = to_email
+    msg["Subject"] = subject
+    msg.set_content(body)
+
+    def _send() -> None:
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+            if smtp_user and smtp_password:
+                server.starttls()
+                server.login(smtp_user, smtp_password)
+            server.send_message(msg)
+
+    await asyncio.to_thread(_send)

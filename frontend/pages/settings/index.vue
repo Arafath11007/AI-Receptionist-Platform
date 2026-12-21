@@ -13,23 +13,25 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
+  Sparkles,
   Trash2,
   UserPlus,
   Users,
 } from 'lucide-vue-next'
 import { useAuthStore } from '~/stores/auth'
 
-type SettingsTab = 'profile' | 'branches' | 'team' | 'roles' | 'billing'
+type SettingsTab = 'profile' | 'branches' | 'catalogue' | 'team' | 'roles' | 'billing' | 'preferences'
 
 const authStore = useAuthStore()
 const activeTab = ref<SettingsTab>('profile')
 
 const tabs: { id: SettingsTab; label: string; icon: Component }[] = [
   { id: 'profile', label: 'Business Profile', icon: Building2 },
-  { id: 'branches', label: 'Branches', icon: GitBranch },
+  { id: 'catalogue', label: 'Services & Resources', icon: Calendar },
   { id: 'team', label: 'Team & Roles', icon: Users },
   { id: 'roles', label: 'Roles & Permissions', icon: ShieldCheck },
   { id: 'billing', label: 'Channels & Usage', icon: CreditCard },
+  { id: 'preferences', label: 'Appearance', icon: Sparkles },
 ]
 
 interface BusinessProfile {
@@ -193,15 +195,178 @@ function usagePercent(used: number, limit: number) {
   return Math.min(100, Math.round((used / limit) * 100))
 }
 
+const auditPage = ref(1)
+const auditLimit = 10
+const auditTotal = ref(0)
+const auditActionFilter = ref('')
+const auditResourceFilter = ref('')
+const expandedAuditIds = ref<Record<string, boolean>>({})
+
+function toggleAuditRow(id: string) {
+  expandedAuditIds.value[id] = !expandedAuditIds.value[id]
+}
+
+const userPrefs = reactive<{
+  theme: 'light' | 'dark' | 'system'
+  fontSize: '14px' | '16px' | '18px'
+  reducedMotion: boolean
+}>({
+  theme: 'system',
+  fontSize: '16px',
+  reducedMotion: false,
+})
+
+function prefsStorageKey() {
+  return `ui_prefs_${authStore.user?.id ?? 'default'}`
+}
+
+function applyUserPrefs() {
+  if (!import.meta.client) return
+  const root = document.documentElement
+  const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches
+  const isDark = userPrefs.theme === 'dark' || (userPrefs.theme === 'system' && prefersDark)
+  root.classList.toggle('dark', isDark)
+  root.style.fontSize = userPrefs.fontSize
+  root.classList.toggle('reduce-motion', userPrefs.reducedMotion)
+  localStorage.setItem(prefsStorageKey(), JSON.stringify(userPrefs))
+}
+
+function loadUserPrefs() {
+  if (!import.meta.client) return
+  try {
+    const raw = localStorage.getItem(prefsStorageKey())
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (parsed.theme) userPrefs.theme = parsed.theme
+      if (parsed.fontSize) userPrefs.fontSize = parsed.fontSize
+      if (typeof parsed.reducedMotion === 'boolean') userPrefs.reducedMotion = parsed.reducedMotion
+    }
+  } catch {
+    // ignore malformed preferences
+  }
+  applyUserPrefs()
+}
+
+watch(userPrefs, applyUserPrefs, { deep: true })
+onMounted(loadUserPrefs)
+
+const catalogueSubTab = ref<'services' | 'resources'>('services')
+const catServices = ref<any[]>([])
+const catResources = ref<any[]>([])
+const catLoading = ref(false)
+const catSaving = ref(false)
+const newServiceForm = reactive({ name: '', duration_minutes: 30, price: 0 })
+const newResourceForm = reactive({ name: '', resource_type: 'staff' })
+
+async function loadCatalogue() {
+  catLoading.value = true
+  try {
+    const [svcRes, resRes] = await Promise.all([
+      apiFetch<any[] | { items?: any[] }>('/catalogue/services'),
+      apiFetch<any[] | { items?: any[] }>('/catalogue/resources'),
+    ])
+    catServices.value = Array.isArray(svcRes) ? svcRes : (svcRes.items ?? [])
+    catResources.value = Array.isArray(resRes) ? resRes : (resRes.items ?? [])
+  } catch {
+    catServices.value = []
+    catResources.value = []
+  } finally {
+    catLoading.value = false
+  }
+}
+
+async function createCatService() {
+  if (!newServiceForm.name.trim()) return
+  catSaving.value = true
+  try {
+    await apiFetch('/catalogue/services', {
+      method: 'POST',
+      body: {
+        name: newServiceForm.name.trim(),
+        duration_minutes: Number(newServiceForm.duration_minutes) || 30,
+        price_cents: Math.round((Number(newServiceForm.price) || 0) * 100),
+      },
+    })
+    newServiceForm.name = ''
+    await loadCatalogue()
+  } finally {
+    catSaving.value = false
+  }
+}
+
+async function toggleCatService(svc: any) {
+  await apiFetch(`/catalogue/services/${svc.id}`, {
+    method: 'PATCH',
+    body: { active: !svc.active },
+  })
+  await loadCatalogue()
+}
+
+async function createCatResource() {
+  if (!newResourceForm.name.trim()) return
+  catSaving.value = true
+  try {
+    await apiFetch('/catalogue/resources', {
+      method: 'POST',
+      body: {
+        name: newResourceForm.name.trim(),
+        resource_type: newResourceForm.resource_type,
+      },
+    })
+    newResourceForm.name = ''
+    await loadCatalogue()
+  } finally {
+    catSaving.value = false
+  }
+}
+
+async function toggleCatResource(res: any) {
+  await apiFetch(`/catalogue/resources/${res.id}`, {
+    method: 'PATCH',
+    body: { active: !res.active },
+  })
+  await loadCatalogue()
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'catalogue' && catServices.value.length === 0 && catResources.value.length === 0) {
+    loadCatalogue()
+  }
+})
+
 async function loadAuditEvents() {
   auditLoading.value = true
   auditUsingFallback.value = false
   try {
-    const data = await apiFetch<AuditEvent[] | { items?: AuditEvent[] }>('/audit-events')
-    const items = Array.isArray(data) ? data : (data.items ?? [])
-    auditEvents.value = items.length ? items : FALLBACK_AUDIT_EVENTS
+    const params = new URLSearchParams({
+      limit: String(auditLimit),
+      offset: String((auditPage.value - 1) * auditLimit),
+    })
+    if (auditActionFilter.value.trim()) {
+      params.set('action', auditActionFilter.value.trim())
+    }
+    if (auditResourceFilter.value.trim()) {
+      params.set('resource_type', auditResourceFilter.value.trim())
+    }
+    const data = await apiFetch<{ items?: any[]; total?: number }>(
+      `/audit-events?${params.toString()}`,
+    )
+    const rawItems = data.items ?? []
+    auditTotal.value = data.total ?? rawItems.length
+    auditEvents.value = rawItems.map((e: any) => ({
+      id: String(e.id),
+      timestamp: e.created_at ? new Date(e.created_at).toLocaleString() : (e.timestamp ?? '—'),
+      actor: e.actor_user_id ? String(e.actor_user_id).slice(0, 8) : (e.actor ?? 'System'),
+      action: e.action ?? '—',
+      resource: e.resource_type
+        ? `${e.resource_type}${e.resource_id ? `:${String(e.resource_id).slice(0, 8)}` : ''}`
+        : (e.resource ?? '—'),
+      status: e.status ?? 'success',
+      metadata: e.metadata_json ?? e.metadata ?? null,
+    }))
   } catch {
     auditEvents.value = FALLBACK_AUDIT_EVENTS
+    auditTotal.value = FALLBACK_AUDIT_EVENTS.length
     auditUsingFallback.value = true
   } finally {
     auditLoading.value = false
@@ -211,6 +376,54 @@ async function loadAuditEvents() {
 const editingChannel = ref<string | null>(null)
 const channelSaving = ref(false)
 const channelMessage = ref<string | null>(null)
+const simWaFrom = ref('+15550001111')
+const simWaText = ref('Hi, I would like to book an appointment tomorrow')
+const simWaSending = ref(false)
+const simWaResult = ref<string | null>(null)
+
+async function simulateWhatsAppInbound() {
+  simWaSending.value = true
+  simWaResult.value = null
+  try {
+    const phoneNumberId = channelForm.config.phone_number_id || 'sandbox-phone-id'
+    const res = await apiFetch<any>('/webhooks/whatsapp', {
+      method: 'POST',
+      body: {
+        object: 'whatsapp_business_account',
+        entry: [
+          {
+            id: 'sim-entry',
+            changes: [
+              {
+                field: 'messages',
+                value: {
+                  messaging_product: 'whatsapp',
+                  metadata: { phone_number_id: phoneNumberId },
+                  contacts: [{ wa_id: simWaFrom.value, profile: { name: 'Test Customer' } }],
+                  messages: [
+                    {
+                      from: simWaFrom.value,
+                      id: `wamid.sim.${Date.now()}`,
+                      timestamp: String(Math.floor(Date.now() / 1000)),
+                      type: 'text',
+                      text: { body: simWaText.value },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    })
+    simWaResult.value = `Processed: ${JSON.stringify(res)}`
+  } catch (err: any) {
+    simWaResult.value = err?.data?.error?.message ?? err?.message ?? 'Simulation failed.'
+  } finally {
+    simWaSending.value = false
+  }
+}
+
 const channelForm = reactive<{
   is_enabled: boolean
   config: Record<string, string>
@@ -950,41 +1163,151 @@ const channels = ref<
       </div>
     </div>
 
-    <!-- Tabs -->
-    <div class="border-b border-border">
-      <nav class="-mb-px flex gap-6 overflow-x-auto" aria-label="Settings sections">
-        <button
-          v-for="tab in tabs"
-          :key="tab.id"
-          type="button"
-          class="flex items-center gap-2 whitespace-nowrap border-b-2 px-1 py-3 text-sm font-medium transition-colors"
-          :class="
-            activeTab === tab.id
-              ? 'border-accent text-accent'
-              : 'border-transparent text-ink-muted hover:border-border hover:text-ink'
-          "
-          @click="activeTab = tab.id"
+    <!-- Settings Layout: Left-Rail Navigation + Content -->
+    <div class="lg:grid lg:grid-cols-[240px_1fr] lg:gap-8">
+      <aside class="mb-6 lg:mb-0">
+        <nav
+          class="flex gap-1.5 overflow-x-auto border-b border-border pb-2 lg:sticky lg:top-6 lg:flex-col lg:border-b-0 lg:pb-0"
+          aria-label="Settings sections"
         >
-          <component :is="tab.icon" class="h-4 w-4" aria-hidden="true" />
-          {{ tab.label }}
-        </button>
-        <NuxtLink
-          to="/catalogue/services"
-          class="flex items-center gap-2 whitespace-nowrap border-b-2 border-transparent px-1 py-3 text-sm font-medium text-ink-muted transition-colors hover:border-border hover:text-ink"
-        >
-          Services
-        </NuxtLink>
-        <NuxtLink
-          to="/catalogue/resources"
-          class="flex items-center gap-2 whitespace-nowrap border-b-2 border-transparent px-1 py-3 text-sm font-medium text-ink-muted transition-colors hover:border-border hover:text-ink"
-        >
-          Resources
-        </NuxtLink>
-      </nav>
-    </div>
+          <button
+            v-for="tab in tabs"
+            :key="tab.id"
+            type="button"
+            class="flex items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium transition-colors"
+            :class="
+              activeTab === tab.id
+                ? 'bg-accent/10 text-accent'
+                : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
+            "
+            @click="activeTab = tab.id"
+          >
+            <component :is="tab.icon" class="h-4 w-4 shrink-0" aria-hidden="true" />
+            {{ tab.label }}
+          </button>
+        </nav>
+      </aside>
 
-    <!-- Tab 1: Business Profile -->
-    <section v-if="activeTab === 'profile'" class="card p-6 space-y-5">
+      <div class="min-w-0 space-y-6">
+
+    <!-- Tab: Services & Resources -->
+    <section v-if="activeTab === 'catalogue'" class="card p-6 space-y-5">
+      <div class="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 class="text-sm font-semibold text-ink">Services &amp; Resources</h2>
+          <p class="text-xs text-ink-subtle">Manage bookable services, staff/rooms, and availability</p>
+        </div>
+        <div class="inline-flex rounded-lg border border-border bg-surface-subtle p-1">
+          <button
+            type="button"
+            class="rounded-md px-3 py-1 text-xs font-medium transition-colors"
+            :class="catalogueSubTab === 'services' ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted hover:text-ink'"
+            @click="catalogueSubTab = 'services'"
+          >
+            Services ({{ catServices.length }})
+          </button>
+          <button
+            type="button"
+            class="rounded-md px-3 py-1 text-xs font-medium transition-colors"
+            :class="catalogueSubTab === 'resources' ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted hover:text-ink'"
+            @click="catalogueSubTab = 'resources'"
+          >
+            Resources ({{ catResources.length }})
+          </button>
+        </div>
+      </div>
+
+      <!-- Services Sub-tab -->
+      <div v-if="catalogueSubTab === 'services'" class="space-y-4">
+        <form class="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-surface-subtle p-3" @submit.prevent="createCatService">
+          <div class="flex-1 min-w-[180px]">
+            <label class="block text-[11px] font-medium text-ink-muted mb-1">Service Name</label>
+            <input v-model="newServiceForm.name" type="text" placeholder="e.g. Dental Checkup" class="input-field !py-1.5 text-xs" required />
+          </div>
+          <div class="w-28">
+            <label class="block text-[11px] font-medium text-ink-muted mb-1">Minutes</label>
+            <input v-model.number="newServiceForm.duration_minutes" type="number" min="5" class="input-field !py-1.5 text-xs" />
+          </div>
+          <div class="w-28">
+            <label class="block text-[11px] font-medium text-ink-muted mb-1">Price ($)</label>
+            <input v-model.number="newServiceForm.price" type="number" min="0" step="0.01" class="input-field !py-1.5 text-xs" />
+          </div>
+          <button type="submit" :disabled="catSaving" class="btn-primary !py-1.5 text-xs">
+            {{ catSaving ? 'Adding…' : 'Add Service' }}
+          </button>
+        </form>
+
+        <div class="divide-y divide-border">
+          <div v-for="svc in catServices" :key="svc.id" class="flex items-center justify-between py-3">
+            <div>
+              <p class="text-sm font-medium text-ink">{{ svc.name }}</p>
+              <p class="text-xs text-ink-subtle">{{ svc.duration_minutes }} min · ${{ ((svc.price_cents || 0) / 100).toFixed(2) }}</p>
+            </div>
+            <button
+              type="button"
+              class="rounded-lg border border-border px-2.5 py-1 text-xs font-medium transition-colors"
+              :class="svc.active ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30' : 'text-ink-muted hover:bg-surface-muted'"
+              @click="toggleCatService(svc)"
+            >
+              {{ svc.active ? 'Active' : 'Inactive' }}
+            </button>
+          </div>
+          <p v-if="!catLoading && catServices.length === 0" class="py-6 text-center text-xs text-ink-subtle">
+            No services configured yet.
+          </p>
+        </div>
+      </div>
+
+      <!-- Resources Sub-tab -->
+      <div v-else class="space-y-4">
+        <form class="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-surface-subtle p-3" @submit.prevent="createCatResource">
+          <div class="flex-1 min-w-[180px]">
+            <label class="block text-[11px] font-medium text-ink-muted mb-1">Resource Name</label>
+            <input v-model="newResourceForm.name" type="text" placeholder="e.g. Dr. Smith or Room 1" class="input-field !py-1.5 text-xs" required />
+          </div>
+          <div class="w-36">
+            <label class="block text-[11px] font-medium text-ink-muted mb-1">Type</label>
+            <select v-model="newResourceForm.resource_type" class="input-field !py-1.5 text-xs">
+              <option value="staff">Staff</option>
+              <option value="room">Room</option>
+              <option value="equipment">Equipment</option>
+            </select>
+          </div>
+          <button type="submit" :disabled="catSaving" class="btn-primary !py-1.5 text-xs">
+            {{ catSaving ? 'Adding…' : 'Add Resource' }}
+          </button>
+        </form>
+
+        <div class="divide-y divide-border">
+          <div v-for="res in catResources" :key="res.id" class="flex items-center justify-between py-3">
+            <div>
+              <p class="text-sm font-medium text-ink">{{ res.name }}</p>
+              <p class="text-xs capitalize text-ink-subtle">{{ res.resource_type || 'staff' }}</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <NuxtLink to="/catalogue/resources" class="text-xs text-accent hover:underline">
+                Schedules
+              </NuxtLink>
+              <button
+                type="button"
+                class="rounded-lg border border-border px-2.5 py-1 text-xs font-medium transition-colors"
+                :class="res.active ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/30' : 'text-ink-muted hover:bg-surface-muted'"
+                @click="toggleCatResource(res)"
+              >
+                {{ res.active ? 'Active' : 'Inactive' }}
+              </button>
+            </div>
+          </div>
+          <p v-if="!catLoading && catResources.length === 0" class="py-6 text-center text-xs text-ink-subtle">
+            No resources configured yet.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 1: Business Profile & Branches -->
+    <div v-else-if="activeTab === 'profile'" class="space-y-6">
+    <section class="card p-6 space-y-5">
       <div class="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div class="flex items-center gap-2">
           <Building2 class="h-4 w-4 text-accent" aria-hidden="true" />
@@ -1088,8 +1411,8 @@ const channels = ref<
       </div>
     </section>
 
-    <!-- Tab 2: Branches -->
-    <div v-else-if="activeTab === 'branches'" class="grid grid-cols-1 gap-6 lg:grid-cols-3">
+    <!-- Branches -->
+    <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
       <section class="card p-6 space-y-4 lg:col-span-2">
         <div class="flex items-center justify-between border-b border-border pb-3">
           <div class="flex items-center gap-2">
@@ -1194,6 +1517,7 @@ const channels = ref<
           </button>
         </form>
       </section>
+    </div>
     </div>
 
     <!-- Tab 3: Team & Roles -->
@@ -1621,6 +1945,66 @@ const channels = ref<
       </section>
     </div>
 
+    <!-- Tab: Appearance & User Preferences -->
+    <section v-else-if="activeTab === 'preferences'" class="card p-6 space-y-6">
+      <div class="border-b border-border pb-4">
+        <h2 class="text-sm font-semibold text-ink">Appearance &amp; Preferences</h2>
+        <p class="text-xs text-ink-subtle">Customize your personal theme, text size, and motion settings</p>
+      </div>
+
+      <div class="space-y-5">
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p class="text-sm font-medium text-ink">Color Theme</p>
+            <p class="text-xs text-ink-subtle">Choose light, dark, or match your system preference</p>
+          </div>
+          <div class="inline-flex rounded-lg border border-border bg-surface-subtle p-1">
+            <button
+              v-for="opt in (['light', 'dark', 'system'] as const)"
+              :key="opt"
+              type="button"
+              class="rounded-md px-3 py-1 text-xs font-medium capitalize transition-colors"
+              :class="userPrefs.theme === opt ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted hover:text-ink'"
+              @click="userPrefs.theme = opt"
+            >
+              {{ opt }}
+            </button>
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-t border-border pt-4">
+          <div>
+            <p class="text-sm font-medium text-ink">Font Size</p>
+            <p class="text-xs text-ink-subtle">Adjust base interface text size for readability</p>
+          </div>
+          <div class="inline-flex rounded-lg border border-border bg-surface-subtle p-1">
+            <button
+              v-for="sz in ([
+                { label: 'Compact', value: '14px' },
+                { label: 'Default', value: '16px' },
+                { label: 'Large', value: '18px' },
+              ] as const)"
+              :key="sz.value"
+              type="button"
+              class="rounded-md px-3 py-1 text-xs font-medium transition-colors"
+              :class="userPrefs.fontSize === sz.value ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted hover:text-ink'"
+              @click="userPrefs.fontSize = sz.value"
+            >
+              {{ sz.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between border-t border-border pt-4">
+          <div>
+            <p class="text-sm font-medium text-ink">Reduced Motion</p>
+            <p class="text-xs text-ink-subtle">Minimize animations and transitions across the interface</p>
+          </div>
+          <input v-model="userPrefs.reducedMotion" type="checkbox" class="h-4 w-4 rounded border-border" />
+        </div>
+      </div>
+    </section>
+
     <!-- Tab 4: Channels, Usage & Audit -->
     <div v-else class="space-y-6">
       <!-- Channel Status -->
@@ -1660,90 +2044,96 @@ const channels = ref<
 
         <p v-if="channelMessage" class="text-xs text-ink-muted" role="status">{{ channelMessage }}</p>
 
-        <form
+        <!-- Channel Configuration Modal -->
+        <div
           v-if="editingChannel"
-          class="rounded-lg border border-border bg-surface-subtle p-4 space-y-3"
-          @submit.prevent="saveChannelConfig(editingChannel)"
+          class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          @click.self="editingChannel = null"
         >
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-semibold uppercase tracking-wide text-ink">
-              Configure {{ editingChannel }}
-            </h3>
-            <label class="flex items-center gap-2 text-xs text-ink">
-              <input v-model="channelForm.is_enabled" type="checkbox" class="rounded border-border" />
-              Enabled
-            </label>
-          </div>
-          <div v-if="editingChannel === 'whatsapp'" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <input v-model="channelForm.config.phone_number_id" type="text" placeholder="Phone Number ID" class="input-field" />
-            <input v-model="channelForm.config.access_token" type="password" placeholder="Access Token" class="input-field" />
-          </div>
-          <div v-else-if="editingChannel === 'sms'" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <input v-model="channelForm.config.account_sid" type="text" placeholder="Twilio Account SID" class="input-field" />
-            <input v-model="channelForm.config.auth_token" type="password" placeholder="Twilio Auth Token" class="input-field" />
-            <input v-model="channelForm.config.from_number" type="text" placeholder="From Number (+1...)" class="input-field" />
-          </div>
-          <div v-else-if="editingChannel === 'email'" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <input v-model="channelForm.config.smtp_host" type="text" placeholder="SMTP Host" class="input-field" />
-            <input v-model="channelForm.config.smtp_user" type="text" placeholder="SMTP User / From" class="input-field" />
-            <input v-model="channelForm.config.smtp_password" type="password" placeholder="SMTP Password / API Key" class="input-field" />
-          </div>
-          <div class="flex justify-end">
-            <button type="submit" :disabled="channelSaving" class="btn-primary text-xs">
-              {{ channelSaving ? 'Saving…' : 'Save Channel' }}
-            </button>
-          </div>
-        </form>
-      </section>
-
-      <!-- Calendar Integrations -->
-      <section class="card p-6 space-y-4">
-        <div class="border-b border-border pb-3">
-          <h2 class="text-sm font-semibold text-ink">Calendar Integrations</h2>
-          <p class="text-xs text-ink-subtle">Connect external calendars for live availability and booking sync</p>
-        </div>
-
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div class="flex items-center gap-3 min-w-0">
-            <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-subtle text-ink-muted">
-              <Calendar class="h-4 w-4" aria-hidden="true" />
+          <form
+            class="w-full max-w-lg rounded-xl border border-border bg-surface p-6 shadow-xl space-y-4"
+            @submit.prevent="saveChannelConfig(editingChannel)"
+          >
+            <div class="flex items-center justify-between border-b border-border pb-3">
+              <div>
+                <h3 class="text-sm font-semibold capitalize text-ink">
+                  Configure {{ editingChannel }}
+                </h3>
+                <p class="text-xs text-ink-subtle">Update provider credentials and connection state</p>
+              </div>
+              <label class="flex items-center gap-2 text-xs font-medium text-ink">
+                <input v-model="channelForm.is_enabled" type="checkbox" class="rounded border-border" />
+                Enabled
+              </label>
             </div>
-            <div class="min-w-0">
-              <p class="truncate text-sm font-medium text-ink">Google Calendar</p>
-              <p class="truncate text-xs text-ink-subtle">Two-way appointment sync via OAuth 2.0</p>
+
+            <div v-if="editingChannel === 'whatsapp'" class="space-y-3">
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <input v-model="channelForm.config.phone_number_id" type="text" placeholder="Phone Number ID" class="input-field" />
+                <input v-model="channelForm.config.access_token" type="password" placeholder="Access Token" class="input-field" />
+              </div>
+              <div v-if="isSuperAdmin" class="rounded-lg border border-dashed border-border bg-surface-subtle p-3 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <p class="text-xs font-medium text-ink">Developer Mode (OpenWA)</p>
+                  <span class="font-mono text-xs text-ink-subtle">Super admin only</span>
+                </div>
+                <input
+                  v-model="channelForm.config.openwa_url"
+                  type="text"
+                  placeholder="OpenWA URL (e.g. http://localhost:8002)"
+                  class="input-field"
+                />
+                <p class="text-[11px] text-ink-subtle">
+                  Super admin only. When set, outbound WhatsApp messages route to your local OpenWA instance instead of Meta Graph API.
+                </p>
+                <div class="border-t border-border pt-2 space-y-2">
+                  <p class="text-[11px] font-medium text-ink">Simulate Inbound WhatsApp Message</p>
+                  <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <input v-model="simWaFrom" type="text" placeholder="From (+1555...)" class="input-field !py-1.5 text-xs" />
+                    <input v-model="simWaText" type="text" placeholder="Message text" class="input-field !py-1.5 text-xs sm:col-span-2" />
+                  </div>
+                  <div class="flex items-center justify-between gap-2">
+                    <span v-if="simWaResult" class="truncate text-[11px] text-ink-muted">{{ simWaResult }}</span>
+                    <span v-else />
+                    <button
+                      type="button"
+                      :disabled="simWaSending"
+                      class="btn-secondary !py-1 text-xs"
+                      @click="simulateWhatsAppInbound"
+                    >
+                      {{ simWaSending ? 'Sending…' : 'Send Test Webhook' }}
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
-          </div>
+            <div v-else-if="editingChannel === 'sms'" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <input v-model="channelForm.config.account_sid" type="text" placeholder="Twilio Account SID" class="input-field" />
+              <input v-model="channelForm.config.auth_token" type="password" placeholder="Twilio Auth Token" class="input-field" />
+              <input v-model="channelForm.config.from_number" type="text" placeholder="From Number (+1...)" class="input-field" />
+            </div>
+            <div v-else-if="editingChannel === 'email'" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <input v-model="channelForm.config.smtp_host" type="text" placeholder="SMTP Host" class="input-field" />
+              <input v-model="channelForm.config.smtp_user" type="text" placeholder="SMTP User / From" class="input-field" />
+              <input v-model="channelForm.config.smtp_password" type="password" placeholder="SMTP Password / API Key" class="input-field" />
+            </div>
 
-          <div class="flex flex-wrap items-center gap-2">
-            <UiStatusBadge
-              :variant="googleCalendarConnected ? 'connected' : 'disconnected'"
-              :label="googleCalendarConnected ? 'Connected' : 'Not connected'"
-              dot
-            />
-            <button
-              v-if="!googleCalendarConnected"
-              type="button"
-              :disabled="googleCalendarLoading || googleCalendarActionLoading"
-              class="btn-primary text-xs"
-              @click="connectGoogleCalendar"
-            >
-              {{ googleCalendarActionLoading ? 'Connecting…' : 'Connect Google Calendar' }}
-            </button>
-            <button
-              v-else
-              type="button"
-              :disabled="googleCalendarLoading || googleCalendarActionLoading"
-              class="rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-surface-muted disabled:opacity-50"
-              @click="disconnectGoogleCalendar"
-            >
-              {{ googleCalendarActionLoading ? 'Disconnecting…' : 'Disconnect' }}
-            </button>
-          </div>
+            <div class="flex items-center justify-end gap-2 border-t border-border pt-3">
+              <button
+                type="button"
+                class="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-muted"
+                @click="editingChannel = null"
+              >
+                Cancel
+              </button>
+              <button type="submit" :disabled="channelSaving" class="btn-primary text-xs">
+                {{ channelSaving ? 'Saving…' : 'Save Channel' }}
+              </button>
+            </div>
+          </form>
         </div>
-
-        <p v-if="googleCalendarMessage" class="text-xs text-ink-muted" role="status">
-          {{ googleCalendarMessage }}
-        </p>
       </section>
 
     <!-- Plan & Usage -->
@@ -1871,7 +2261,21 @@ const channels = ref<
             <p class="text-xs text-ink-subtle">Recent configuration, channel, and security events</p>
           </div>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <input
+            v-model="auditActionFilter"
+            type="text"
+            placeholder="Filter action…"
+            class="input-field !w-36 !py-1.5 text-xs"
+            @keyup.enter="auditPage = 1; loadAuditEvents()"
+          />
+          <input
+            v-model="auditResourceFilter"
+            type="text"
+            placeholder="Resource type…"
+            class="input-field !w-36 !py-1.5 text-xs"
+            @keyup.enter="auditPage = 1; loadAuditEvents()"
+          />
           <UiStatusBadge
             v-if="auditUsingFallback"
             variant="neutral"
@@ -1879,9 +2283,9 @@ const channels = ref<
           />
           <button
             type="button"
-            class="btn-secondary"
+            class="btn-secondary !py-1.5 text-xs"
             :disabled="auditLoading"
-            @click="loadAuditEvents"
+            @click="auditPage = 1; loadAuditEvents()"
           >
             <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': auditLoading }" aria-hidden="true" />
             Refresh
@@ -1891,7 +2295,7 @@ const channels = ref<
 
       <div class="overflow-x-auto">
         <table class="min-w-full divide-y divide-border text-left text-sm">
-          <thead class="bg-surface-subtle text-xs font-medium uppercase tracking-wider text-ink-subtle">
+          <thead class="bg-surface-subtle text-xs font-medium text-ink-subtle">
             <tr>
               <th scope="col" class="px-6 py-3">Timestamp</th>
               <th scope="col" class="px-6 py-3">Actor</th>
@@ -1901,23 +2305,54 @@ const channels = ref<
             </tr>
           </thead>
           <tbody class="divide-y divide-border bg-surface">
-            <tr
-              v-for="evt in auditEvents"
-              :key="evt.id"
-              class="hover:bg-surface-subtle/60 transition-colors"
-            >
-              <td class="whitespace-nowrap px-6 py-3.5 text-xs text-ink-muted">{{ evt.timestamp }}</td>
-              <td class="whitespace-nowrap px-6 py-3.5 font-medium text-ink">{{ evt.actor }}</td>
-              <td class="px-6 py-3.5 text-ink">{{ evt.action }}</td>
-              <td class="whitespace-nowrap px-6 py-3.5 font-mono text-xs text-ink-subtle">{{ evt.resource }}</td>
-              <td class="whitespace-nowrap px-6 py-3.5">
-                <UiStatusBadge :variant="auditBadgeVariant(evt.status)" :label="evt.status" />
-              </td>
-            </tr>
+            <template v-for="evt in auditEvents" :key="evt.id">
+              <tr
+                class="cursor-pointer hover:bg-surface-subtle/60 transition-colors"
+                @click="toggleAuditRow(evt.id)"
+              >
+                <td class="whitespace-nowrap px-6 py-3.5 text-xs tabular-nums text-ink-muted">{{ evt.timestamp }}</td>
+                <td class="whitespace-nowrap px-6 py-3.5 font-medium text-ink">{{ evt.actor }}</td>
+                <td class="px-6 py-3.5 text-ink">{{ evt.action }}</td>
+                <td class="whitespace-nowrap px-6 py-3.5 font-mono text-xs text-ink-subtle">{{ evt.resource }}</td>
+                <td class="whitespace-nowrap px-6 py-3.5">
+                  <UiStatusBadge :variant="auditBadgeVariant(evt.status)" :label="evt.status" />
+                </td>
+              </tr>
+              <tr v-if="expandedAuditIds[evt.id]" class="bg-surface-subtle/40">
+                <td colspan="5" class="px-6 py-3 text-xs text-ink-muted">
+                  <pre class="overflow-x-auto whitespace-pre-wrap font-mono text-[11px]">{{ JSON.stringify(evt.metadata || { id: evt.id, action: evt.action, resource: evt.resource }, null, 2) }}</pre>
+                </td>
+              </tr>
+            </template>
           </tbody>
         </table>
       </div>
+
+      <div class="flex items-center justify-between border-t border-border px-6 py-3 text-xs text-ink-muted">
+        <span>Showing {{ auditEvents.length }} of {{ auditTotal }} events</span>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class="btn-secondary !py-1 text-xs"
+            :disabled="auditPage <= 1 || auditLoading"
+            @click="auditPage--; loadAuditEvents()"
+          >
+            Previous
+          </button>
+          <span>Page {{ auditPage }}</span>
+          <button
+            type="button"
+            class="btn-secondary !py-1 text-xs"
+            :disabled="auditPage * auditLimit >= auditTotal || auditLoading"
+            @click="auditPage++; loadAuditEvents()"
+          >
+            Next
+          </button>
+        </div>
+      </div>
     </section>
+    </div>
+      </div>
     </div>
   </div>
 </template>

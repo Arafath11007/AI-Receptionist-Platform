@@ -29,7 +29,10 @@ const navGroups = computed(() => {
     return [
       {
         label: 'Platform',
-        items: [{ to: '/admin', label: 'Tenant Directory', icon: Shield }],
+        items: [
+          { to: '/admin', label: 'Tenant Directory', icon: Shield },
+          { to: '/settings', label: 'Settings', icon: Settings },
+        ],
       },
     ]
   }

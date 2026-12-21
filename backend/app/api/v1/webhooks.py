@@ -1,17 +1,29 @@
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request, status
+from fastapi import APIRouter, Depends, Header, Query, Request, status
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.rate_limit import rate_limit_dependency
 from app.db.base import utcnow
 from app.db.session import get_db
 from app.models.audit import AuditEvent
 from app.models.inbox import Conversation, Customer, Escalation, Message
+from app.models.tenancy import ChannelConnection
+from app.services.ai.booking_tools import (
+    check_availability_tool,
+    create_booking_tool,
+    extract_booking_params,
+    is_availability_intent,
+    is_confirm_booking_intent,
+    parse_target_date,
+)
+from app.services.ai.orchestrator import AIOrchestrator
 from app.services.channels.base import ChannelAdapter, ChannelType, MockChannelAdapter
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -44,6 +56,51 @@ class WebhookIngestResponse(BaseModel):
 def get_channel_adapter(channel: ChannelType) -> ChannelAdapter:
     """Resolve the channel adapter for the requested channel."""
     return MockChannelAdapter(channel=channel)
+
+
+def _extract_whatsapp_phone_number_id(payload: dict[str, Any]) -> str | None:
+    """Extract metadata.phone_number_id from a Meta WhatsApp webhook payload."""
+    entries = payload.get("entry")
+    if not isinstance(entries, list) or not entries:
+        return None
+    first_entry = entries[0]
+    if not isinstance(first_entry, dict):
+        return None
+    changes = first_entry.get("changes")
+    if not isinstance(changes, list) or not changes:
+        return None
+    first_change = changes[0]
+    if not isinstance(first_change, dict):
+        return None
+    value = first_change.get("value")
+    if not isinstance(value, dict):
+        return None
+    metadata = value.get("metadata")
+    if not isinstance(metadata, dict):
+        return None
+    phone_number_id = metadata.get("phone_number_id")
+    return str(phone_number_id) if phone_number_id else None
+
+
+@router.get("/whatsapp", status_code=status.HTTP_200_OK)
+async def verify_whatsapp_webhook(
+    hub_mode: Annotated[str | None, Query(alias="hub.mode")] = None,
+    hub_verify_token: Annotated[str | None, Query(alias="hub.verify_token")] = None,
+    hub_challenge: Annotated[str | None, Query(alias="hub.challenge")] = None,
+) -> PlainTextResponse:
+    """Handle Meta WhatsApp webhook verification challenge."""
+    settings = get_settings()
+    if (
+        hub_mode == "subscribe"
+        and settings.WHATSAPP_VERIFY_TOKEN
+        and hub_verify_token == settings.WHATSAPP_VERIFY_TOKEN
+    ):
+        return PlainTextResponse(content=hub_challenge or "", status_code=status.HTTP_200_OK)
+    raise AppError(
+        status_code=403,
+        code="INVALID_VERIFY_TOKEN",
+        message="WhatsApp webhook verification failed.",
+    )
 
 
 @router.post(
@@ -85,22 +142,36 @@ async def ingest_webhook(
             message="Webhook body must be valid JSON.",
         ) from exc
 
-    raw_tenant_id = x_tenant_id or payload.get("tenant_id")
-    if not raw_tenant_id:
-        raise AppError(
-            status_code=400,
-            code="MISSING_TENANT_ID",
-            message="Tenant ID must be provided via X-Tenant-ID header or payload.",
-        )
+    tenant_id: UUID | None = None
+    if channel == "whatsapp":
+        phone_number_id = _extract_whatsapp_phone_number_id(payload)
+        if phone_number_id is not None:
+            conn_result = await db.execute(
+                select(ChannelConnection.tenant_id).where(
+                    ChannelConnection.channel == "whatsapp",
+                    ChannelConnection.is_enabled.is_(True),
+                    ChannelConnection.config_json["phone_number_id"].astext == phone_number_id,
+                )
+            )
+            tenant_id = conn_result.scalar_one_or_none()
 
-    try:
-        tenant_id = UUID(str(raw_tenant_id))
-    except ValueError as exc:
-        raise AppError(
-            status_code=400,
-            code="INVALID_TENANT_ID",
-            message="Invalid tenant_id format.",
-        ) from exc
+    if tenant_id is None:
+        raw_tenant_id = x_tenant_id or payload.get("tenant_id")
+        if not raw_tenant_id:
+            raise AppError(
+                status_code=400,
+                code="MISSING_TENANT_ID",
+                message="Tenant ID must be provided via X-Tenant-ID header or payload.",
+            )
+
+        try:
+            tenant_id = UUID(str(raw_tenant_id))
+        except ValueError as exc:
+            raise AppError(
+                status_code=400,
+                code="INVALID_TENANT_ID",
+                message="Invalid tenant_id format.",
+            ) from exc
 
     inbound_messages = adapter.parse_webhook(payload)
     ingested = 0
@@ -159,6 +230,15 @@ async def ingest_webhook(
             content=inbound.content,
             provider_message_id=inbound.provider_message_id,
         )
+
+        if channel == "whatsapp" and not conversation.ai_paused:
+            await _handle_whatsapp_ai_reply(
+                db=db,
+                tenant_id=tenant_id,
+                customer=customer,
+                conversation=conversation,
+                content=inbound.content,
+            )
 
         ingested += 1
 
@@ -328,6 +408,82 @@ async def _handle_escalation_trigger(
                 "channel": channel,
                 "trigger": matched_trigger,
                 "provider_message_id": provider_message_id,
+            },
+        )
+    )
+
+
+async def _handle_whatsapp_ai_reply(
+    *,
+    db: AsyncSession,
+    tenant_id: UUID,
+    customer: Customer,
+    conversation: Conversation,
+    content: str,
+) -> None:
+    """Generate and persist an AI reply for inbound WhatsApp messages, wiring booking tools."""
+    snippets: list[str] = []
+    extra_tool_calls: list[dict[str, Any]] = []
+
+    if is_confirm_booking_intent(content):
+        params = extract_booking_params(content)
+        if params is not None:
+            booking_result = await create_booking_tool(
+                db=db,
+                tenant_id=tenant_id,
+                service_id=params["service_id"],
+                resource_id=params["resource_id"],
+                start_at=params["start_at"],
+                customer_id=customer.id,
+            )
+            extra_tool_calls.append({"tool": "create_booking", **booking_result})
+            if "booking_id" in booking_result:
+                snippets.append(
+                    f"Booking confirmed: ID {booking_result['booking_id']} "
+                    f"at {booking_result['start_at']}."
+                )
+            else:
+                error_code = booking_result.get("error", "unknown_error")
+                snippets.append(
+                    f"Booking could not be completed: {error_code}."
+                )
+    elif is_availability_intent(content):
+        target_date = parse_target_date(content) or utcnow().date()
+        slots = await check_availability_tool(db=db, tenant_id=tenant_id, target_date=target_date)
+        extra_tool_calls.append(
+            {
+                "tool": "check_availability",
+                "date": target_date.isoformat(),
+                "slots": slots,
+            }
+        )
+        if slots:
+            slot_summary = ", ".join(
+                f"{s['service_name']} with {s['resource_name']} at {s['start_at']}"
+                for s in slots[:5]
+            )
+            snippets.append(f"Available slots on {target_date.isoformat()}: {slot_summary}.")
+        else:
+            snippets.append(f"No available slots found on {target_date.isoformat()}.")
+
+    ai_response = AIOrchestrator().process_message(
+        tenant_id=tenant_id,
+        conversation_id=conversation.id,
+        user_message=content,
+        knowledge_snippets=snippets,
+        extra_tool_calls=extra_tool_calls,
+    )
+    db.add(
+        Message(
+            tenant_id=tenant_id,
+            conversation_id=conversation.id,
+            sender_type="ai",
+            sender_id=None,
+            content=ai_response.reply_text,
+            metadata_json={
+                "should_escalate": ai_response.should_escalate,
+                "tool_calls": ai_response.tool_calls,
+                "citations": ai_response.citations,
             },
         )
     )

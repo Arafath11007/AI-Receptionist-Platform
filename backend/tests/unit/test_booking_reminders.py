@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -48,12 +48,12 @@ async def test_dispatch_booking_reminders_sends_and_skips_opted_out() -> None:
 
     result_24h = MagicMock()
     result_24h.all.return_value = [
-        (booking_24h, "opted_in"),
-        (booking_opted_out, "opted_out"),
+        (booking_24h, "opted_in", None),
+        (booking_opted_out, "opted_out", None),
     ]
     result_2h = MagicMock()
     result_2h.all.return_value = [
-        (booking_2h, None),
+        (booking_2h, None, None),
     ]
 
     db = AsyncMock()
@@ -129,3 +129,54 @@ async def test_send_booking_reminder_endpoint_not_found() -> None:
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "BOOKING_NOT_FOUND"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_booking_reminders_sends_whatsapp_when_connected() -> None:
+    now = datetime(2026, 12, 18, 10, 0, tzinfo=UTC)
+    booking_24h = _make_booking(start_at=now + timedelta(hours=12))
+
+    result_24h = MagicMock()
+    result_24h.all.return_value = [
+        (booking_24h, "opted_in", "+15551234567"),
+    ]
+    conn = SimpleNamespace(
+        tenant_id=booking_24h.tenant_id,
+        channel="whatsapp",
+        is_enabled=True,
+        config_json={
+            "app_secret": "sec",
+            "access_token": "tok",
+            "phone_number_id": "pnid",
+        },
+    )
+    conn_result = MagicMock()
+    conn_result.scalar_one_or_none.return_value = conn
+
+    result_2h = MagicMock()
+    result_2h.all.return_value = []
+
+    db = AsyncMock()
+    db.execute = AsyncMock(side_effect=[result_24h, conn_result, result_2h])
+    db.commit = AsyncMock()
+
+    with patch("app.workers.tasks.WhatsAppAdapter") as mock_adapter_cls:
+        mock_adapter = MagicMock()
+        mock_adapter.send_message = AsyncMock(return_value="wamid.123")
+        mock_adapter_cls.return_value = mock_adapter
+
+        summary = await dispatch_booking_reminders(db, now=now)
+
+    assert summary == {"sent_24h": 1, "sent_2h": 0, "skipped_opted_out": 0}
+    assert booking_24h.reminder_24h_sent_at == now
+    mock_adapter_cls.assert_called_once_with(
+        app_secret="sec",
+        access_token="tok",
+        phone_number_id="pnid",
+    )
+    mock_adapter.send_message.assert_awaited_once()
+    sent_msg = mock_adapter.send_message.call_args.args[0]
+    assert sent_msg.recipient_identifier == "+15551234567"
+    assert "24h" in sent_msg.content
+    assert sent_msg.metadata == conn.config_json
+    db.commit.assert_awaited_once()

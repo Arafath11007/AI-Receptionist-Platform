@@ -396,11 +396,14 @@ async def update_my_user(
 
 _VALID_CHANNELS = ("whatsapp", "sms", "email")
 _SECRET_KEYS = {"access_token", "auth_token", "smtp_password", "api_key"}
+_DEV_ONLY_KEYS = {"openwa_url"}
 
 
-def _mask_config(config: dict[str, Any]) -> dict[str, Any]:
+def _mask_config(config: dict[str, Any], *, include_dev: bool = True) -> dict[str, Any]:
     masked: dict[str, Any] = {}
     for k, v in (config or {}).items():
+        if not include_dev and k in _DEV_ONLY_KEYS:
+            continue
         if k in _SECRET_KEYS and isinstance(v, str) and v:
             masked[k] = f"****{v[-4:]}" if len(v) > 4 else "****"
         else:
@@ -436,13 +439,14 @@ async def list_my_channels(
     ).scalars().all()
     by_channel = {r.channel: r for r in rows}
     result: list[ChannelConnectionResponse] = []
+    include_dev = current_user.role == "super_admin"
     for ch in _VALID_CHANNELS:
         conn = by_channel.get(ch)
         result.append(
             ChannelConnectionResponse(
                 channel=ch,
                 is_enabled=conn.is_enabled if conn else False,
-                config=_mask_config(conn.config_json) if conn else {},
+                config=_mask_config(conn.config_json, include_dev=include_dev) if conn else {},
             )
         )
     return result
@@ -472,14 +476,27 @@ async def update_my_channel(
         )
     ).scalar_one_or_none()
 
+    is_super_admin = current_user.role == "super_admin"
     existing_cfg = dict(conn.config_json) if conn else {}
     new_cfg: dict[str, Any] = {}
     for k, v in (payload.config or {}).items():
+        if k in _DEV_ONLY_KEYS and not is_super_admin:
+            if v is not None and v != "":
+                raise AppError(
+                    status_code=403,
+                    code="FORBIDDEN",
+                    message="Developer mode settings can only be modified by a super admin.",
+                )
+            continue
         if k in _SECRET_KEYS and isinstance(v, str) and v.startswith("****"):
             if k in existing_cfg:
                 new_cfg[k] = existing_cfg[k]
         elif v is not None and v != "":
             new_cfg[k] = v
+    if not is_super_admin:
+        for dev_key in _DEV_ONLY_KEYS:
+            if dev_key in existing_cfg:
+                new_cfg[dev_key] = existing_cfg[dev_key]
 
     if conn is None:
         conn = ChannelConnection(
@@ -508,5 +525,5 @@ async def update_my_channel(
     return ChannelConnectionResponse(
         channel=conn.channel,
         is_enabled=conn.is_enabled,
-        config=_mask_config(conn.config_json),
+        config=_mask_config(conn.config_json, include_dev=is_super_admin),
     )

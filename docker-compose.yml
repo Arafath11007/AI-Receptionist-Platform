@@ -29,6 +29,36 @@ services:
       timeout: 5s
       retries: 5
 
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: ai_receptionist_mailpit
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+  openwa:
+    image: openwa/wa-automate:latest
+    container_name: ai_receptionist_openwa
+    shm_size: "1gb"
+    ports:
+      - "8002:8002"
+    entrypoint: ["npx", "-y", "@open-wa/wa-automate"]
+    command:
+      - "--port"
+      - "8002"
+      - "--host"
+      - "0.0.0.0"
+      - "--webhook"
+      - "http://host.docker.internal:8001/api/v1/webhooks/whatsapp-openwa"
+      - "--use-chrome"
+      - "--in-docker"
+      - "--qr-timeout"
+      - "0"
+      - "--auth-timeout"
+      - "0"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
 volumes:
   postgres_data:
   redis_data:
